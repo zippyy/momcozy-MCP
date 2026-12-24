@@ -4,6 +4,22 @@ Experimental, self-hosted MCP interface for the Momcozy BM04 baby monitor. The c
 
 **Do not use this as a replacement for a baby monitor, or for infant safety, breathing, sleep-position or medical decisions.** Person detection is a generic object detector, not an infant-specific model.
 
+## Deployment target (roadmap — not available yet)
+
+The finished service must run unattended from a self-contained Docker Compose deployment on both **`linux/amd64` (Proxmox)** and **`linux/arm64` (headless Apple Silicon Mac using a Linux container runtime)**. Android, Frida, Android Studio and an interactive Momcozy app must not be runtime requirements. The native app bridge above is a temporary research/validation tool only.
+
+Acceptance criteria:
+
+- Direct, reliable video ingestion for both registered BM04 cameras; local LAN is preferred. If a cloud-assisted connection is necessary, document that dependency and make it explicit to the operator.
+- One image/Compose deployment, with all runtime dependencies and FFmpeg included; no manual Python or Go installation on the host.
+- Persistent per-camera configuration, model weights and event metadata in volumes. Secrets are mounted locally, not baked into an image or committed.
+- Isolated streams, automatic reconnect/backoff, health/readiness checks that reject corrupt or stale video, and restart on host reboot.
+- Continuous opt-in local detection, with the existing on-demand MCP tools and future authenticated remote MCP access for clients such as Hermes. No default internet exposure or footage uploads.
+- Multi-architecture CI builds and smoke tests, plus verified real-camera playback and an extended run on at least one of the target hosts before calling the product deployment-ready.
+- For Proxmox, prefer a small Linux VM with a bridged NIC rather than installing application dependencies directly on the hypervisor. Verify KCP/UDP reachability from the Mac's Linux container VM too.
+
+Standalone LAN video integrity is the current gating issue. Do not deploy this as a replacement for the existing monitor; detections and availability checks are supplemental.
+
 ## Current status
 
 | Component | Status |
