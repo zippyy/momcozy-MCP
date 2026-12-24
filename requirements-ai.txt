@@ -1,0 +1,2 @@
+# Optional local person detection; the core bridge does not need this.
+ultralytics

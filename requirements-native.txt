@@ -1,0 +1,2 @@
+# Match frida-server on your authorized Android development emulator.
+frida==17.32.3
