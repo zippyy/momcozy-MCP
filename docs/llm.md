@@ -14,9 +14,10 @@ Choose an exact model identifier available on your account. A model may be text-
 | `openai` | OpenAI Responses or chat | Model-dependent |
 | `codex` | OpenAI Responses | Model-dependent |
 | `anthropic` | Anthropic Messages | Model-dependent |
-| `commandcode` | Command Code chat, Responses or Messages | Model-dependent |
+| `commandcode-goat` | Command Code GOAT subscription catalog | Discovered per model |
+| `commandcode` | Command Code general API (explicit model) | Model-dependent |
 | `opencode` | OpenCode Console inference chat, Responses or Messages | Model-dependent |
-| `opencode-go` | OpenCode Go inference chat, Responses or Messages | Model-dependent |
+| `opencode-go` | OpenCode Go subscription catalog | Discovered per model |
 | `custom` | OpenAI-compatible chat, Responses or Anthropic Messages | Model-dependent |
 
 Codex here means a model accessible through the OpenAI **platform API**, not the Codex CLI, an agent session, or a ChatGPT subscription login. No browser cookies, OAuth tokens or session extraction. Command Code and OpenCode each receive an isolated request session ID. For older or alternate OpenCode gateways, use a custom base URL.
@@ -60,6 +61,24 @@ docker compose restart momcozy
 ```
 
 Only explicit private/loopback HTTP endpoints are accepted; HTTPS is the default. For self-hosted inference use a trusted LAN endpoint, never expose the unencrypted service publicly. Custom URLs are administrator-only settings, not tool input.
+
+## Import your Command Code GOAT or OpenCode Go subscription
+
+Instead of entering model IDs one by one, use a plan's API key to import its chat-capable models. Run one or both commands after updating the repository:
+
+```sh
+python3 configure_llm.py --provider commandcode-goat --camera nursery --vision
+python3 configure_llm.py --provider opencode-go --camera nursery --vision
+docker compose restart momcozy
+```
+
+You can also use `--provider commandcode` or `--provider opencode` with no `--model` to import the respective subscription. The GOAT import intersects the live Provider API model list with the [documented GOAT roster](https://commandcode.ai/docs/plans/goat) (86 chat models in the December 25, 2026 snapshot), excluding decision-only models and higher-tier-only models. Newly added GOAT models require a roster update; removed models are omitted when refreshing. The Go import uses the [Go model catalog](https://opencode.ai/docs/console/api/models) with your API key to discover the workspace's available Go models. It never loads the general pay-as-you-go catalog. Model type, supported request format and image capability are chosen from provider metadata; for GOAT, the documented model registry is a conservative fallback for missing image capabilities. Only models supporting JPEG input are offered snapshot mode when you enable `--vision`.
+
+One mode-600 key file is shared by the models of each imported plan. At the key prompt, press Enter to reuse the corresponding default key if already configured, or enter the subscription key. Re-run the same command to refresh the catalog; this replaces the selected provider family's previous profiles (including legacy general API profiles) and disables its automatic schedules to avoid unexpected charges or image sharing. Other providers and their schedules are unchanged. No footage, metadata or inference requests are sent during discovery. The dashboard groups models under **Command Code GOAT** and **OpenCode Go**, with vision/metadata labels. Omit `--vision` for metadata-only setup; default vision scope is the saved camera region.
+
+These imports select subscription models, not guaranteed free or unlimited inference. Check your provider's allowances and disable overage/credit fallback (OpenCode Go calls this **Use balance**) if you only want included usage. OpenCode Go is designed for coding-agent traffic; camera analysis may be unsupported or limited under its usage rules. Do not use it for this workload if the provider disallows it. The client identifies itself as Momcozy-MCP, not a coding agent. See [GOAT plan](https://commandcode.ai/docs/plans/goat) and [Go usage](https://opencode.ai/docs/console/go).
+
+If you deliberately want a manual model on the general API, pass `--model` with `--provider commandcode` or `--provider opencode`. These are not plan-filtered imports.
 
 ## Use from dashboard or Hermes
 

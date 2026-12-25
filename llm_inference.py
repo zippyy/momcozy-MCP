@@ -16,6 +16,8 @@ import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, quote
 
+from llm_catalog import GOAT_MODELS
+
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}\Z")
 PROTOCOLS = ("chat", "responses", "messages", "gemini")
 WARNING = ("Supplemental AI observation, not a safety assessment. A missed or negative "
@@ -36,6 +38,7 @@ PRESETS = {
     "codex": ("responses", "https://api.openai.com/v1", ("responses",)),
     "anthropic": ("messages", "https://api.anthropic.com/v1", ("messages",)),
     "commandcode": ("chat", "https://api.commandcode.ai/provider/v1", ("chat", "responses", "messages")),
+    "commandcode-goat": ("chat", "https://api.commandcode.ai/provider/v1", ("chat", "responses", "messages")),
     "opencode": ("chat", "https://opencode.ai/inference", ("chat", "responses", "messages")),
     "opencode-go": ("chat", "https://opencode.ai/inference/go", ("chat", "responses", "messages")),
     "custom": ("chat", "", ("chat", "responses", "messages")),
@@ -109,6 +112,8 @@ def parse_profile(name, raw, read_key):
     provider, model = raw.get("provider"), raw.get("model")
     if not isinstance(provider, str) or provider not in PRESETS or not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,179}", model):
         raise ValueError("Invalid provider or model")
+    if provider == "commandcode-goat" and model.lower() not in {m.lower() for m in GOAT_MODELS}:
+        raise ValueError("Model not in documented GOAT roster")
     default, base, protocols = PRESETS[provider]
     protocol = raw.get("protocol", default)
     if protocol not in protocols:
@@ -155,8 +160,8 @@ def parse_settings(raw, camera_ids, read_key):
         raise ValueError("Select configured cameras")
     images = boolean(raw, "allow_images")
     profiles = raw.get("profiles")
-    if not isinstance(profiles, dict) or not 1 <= len(profiles) <= 16:
-        raise ValueError("Configure 1–16 profiles")
+    if not isinstance(profiles, dict) or not 1 <= len(profiles) <= 256:
+        raise ValueError("Configure 1–256 profiles")
     profiles = {name: parse_profile(name, value, read_key) for name, value in profiles.items()}
     auto = raw.get("automatic", {})
     if not isinstance(auto, dict):
@@ -180,8 +185,8 @@ def make_request(profile, metadata, image=None):
     prompt = "Metadata (not a safety assessment):\n" + json.dumps(metadata, separators=(",", ":"), allow_nan=False)
     b64 = base64.b64encode(image).decode() if image else None
     uri = "data:image/jpeg;base64," + b64 if b64 else None
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if p.provider == "commandcode":
+    headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Momcozy-MCP/1.0"}
+    if p.provider in ("commandcode", "commandcode-goat"):
         headers["CommandCode-Session-Id"] = str(uuid.uuid4())
     if p.provider.startswith("opencode"):
         headers["x-opencode-session"] = "ses_" + uuid.uuid4().hex

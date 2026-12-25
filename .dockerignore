@@ -29,3 +29,6 @@
 
 !llm_inference.py
 !test_llm_inference.py
+
+!llm_catalog.py
+!test_llm_catalog.py

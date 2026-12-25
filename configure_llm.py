@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Configure a private BYOK profile on the Docker host; no network requests."""
+"""Configure private BYOK profiles; subscription imports fetch model lists only."""
 import argparse
 import getpass
 import json
@@ -9,6 +9,8 @@ import tempfile
 import warnings
 
 from llm_inference import PRESETS, ID, parse_settings
+from llm_catalog import (PLAN_URLS, PLAN_ALIASES, CatalogError, fetch_catalog,
+                         catalog_models, subscription_profiles, replace_subscription)
 
 
 def private_read(path):
@@ -33,7 +35,7 @@ def atomic_write(path, text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=PRESETS, required=True)
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model", help="Exact model; omit to import all GOAT/Go subscription models")
     parser.add_argument("--profile", help="Defaults to provider name")
     parser.add_argument("--camera", required=True)
     parser.add_argument("--protocol", choices=("chat", "responses", "messages", "gemini"))
@@ -45,6 +47,13 @@ def main():
     parser.add_argument("--automatic-interval", type=int, help="Enable repeating paid requests, at least 60 seconds")
     parser.add_argument("--auto-mode", choices=("metadata", "vision"), default="metadata")
     args = parser.parse_args()
+    plan = PLAN_ALIASES.get(args.provider, args.provider)
+    bulk = args.model is None and plan in PLAN_URLS
+    if args.model is None and not bulk:
+        parser.error("--model is required except for GOAT/Go subscription imports")
+    if bulk and (args.profile or args.protocol or args.base_url or args.no_key
+                 or args.allow_insecure_local or args.automatic_interval is not None):
+        parser.error("Subscription import selects its own profiles and protocols; manual requests only")
     os.umask(0o077)
     root = Path(__file__).resolve().parent / "config"
     name = args.profile or args.provider
@@ -64,6 +73,32 @@ def main():
             raw["cameras"].append(args.camera)
         raw["allow_images"] = raw.get("allow_images", False) or args.vision
         raw.setdefault("cooldown_seconds", 15)
+        if bulk:
+            key_file = f"llm-{plan}-key"
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                key = getpass.getpass("Subscription API key (hidden; blank to reuse existing default key): ").strip()
+            if not key:
+                previous = root / key_file
+                if not previous.exists() and not previous.is_symlink():
+                    # Old default single-profile setup used the generic name.
+                    alias = next(a for a, p in PLAN_ALIASES.items() if p == plan)
+                    previous = root / f"llm-{alias}-key"
+                key = private_read(previous).strip()
+            if not key:
+                raise ValueError()
+            models = catalog_models(plan, fetch_catalog(plan, key))
+            profiles = subscription_profiles(plan, models, args.vision, args.image_scope)
+            disabled = replace_subscription(raw, plan, profiles)
+            parse_settings(raw, camera_ids, lambda f: key if f == key_file else private_read(root / f))
+            atomic_write(root / key_file, key + "\n")
+            atomic_write(path, json.dumps(raw, indent=2) + "\n")
+            count = sum(v["vision"] for v in profiles.values())
+            print(f"{plan}: imported {len(profiles)} chat models ({count} with snapshots enabled).")
+            if disabled:
+                print(f"Disabled {len(disabled)} schedule(s) for the imported provider family; re-enable explicitly if desired.")
+            print("Other providers preserved. No inference requests sent. Restart: docker compose restart momcozy")
+            return
         profile = {"provider": args.provider, "model": args.model, "vision": args.vision,
                    "image_scope": args.image_scope}
         if args.protocol:
@@ -94,6 +129,8 @@ def main():
         if key is not None:
             atomic_write(root / profile["api_key_file"], key + "\n")
         atomic_write(path, json.dumps(raw, indent=2) + "\n")
+    except CatalogError as exc:
+        raise SystemExit(f"Configuration not saved: {exc}.") from None
     except (ValueError, OSError, TypeError, KeyError, getpass.GetPassWarning):
         raise SystemExit("Configuration not saved: check provider options, camera alias, existing keys, and config file permissions.") from None
     print("BYOK profile configured. Restart: docker compose restart momcozy")

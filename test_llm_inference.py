@@ -34,14 +34,14 @@ class TestLLM(unittest.TestCase):
                 continue
             for protocol in protocols:
                 with self.subTest(provider=provider, protocol=protocol):
-                    p = parse_profile("test", {"provider": provider, "model": "deepseek-flash" if provider == "deepseek" else "model",
+                    p = parse_profile("test", {"provider": provider, "model": {"deepseek": "deepseek-flash", "commandcode-goat": "deepseek/deepseek-v4.1-flash"}.get(provider, "model"),
                                       "protocol": protocol, "api_key_file": "llm-test-key", "vision": True}, lambda _: "secret-key")
                     request = make_request(p, {"test": 1}, b"jpeg")
                     body = json.loads(request.data)
                     self.assertNotIn("secret-key", request.full_url)
                     self.assertNotIn("secret-key", request.data.decode())
                     self.assertEqual(request.get_method(), "POST")
-                    if provider == "commandcode":
+                    if provider in ("commandcode", "commandcode-goat"):
                         self.assertTrue(request.get_header("Commandcode-session-id"))
                     if provider.startswith("opencode"):
                         self.assertTrue(request.get_header("X-opencode-session"))

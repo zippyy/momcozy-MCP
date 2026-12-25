@@ -381,7 +381,7 @@ function llmControls() {
 }
 function showLLMResult(result) {
   text("llm-result", result?.status === "ok" ? result.summary : result?.error || "No analysis yet.");
-  text("llm-result-meta", result ? [result.profile, result.mode, result.person_observation?.replaceAll("_"," "), time(result.timestamp)].filter(Boolean).join(" · ") : "");
+  text("llm-result-meta", result ? [result.model || result.profile, result.mode, result.person_observation?.replaceAll("_"," "), time(result.timestamp)].filter(Boolean).join(" · ") : "");
 }
 async function llmStatus() {
   if (!selected || !token) return;
@@ -393,13 +393,27 @@ async function llmStatus() {
     $("llm-panel").hidden=false;
     if (JSON.stringify(llmProfiles)!==JSON.stringify(info.profiles)) {
       const old=$("llm-profile").value; llmProfiles=info.profiles;
-      $("llm-profile").replaceChildren(...llmProfiles.map(p=>{
-        const o=document.createElement("option"); o.value=p.id; o.textContent=p.id+" · "+p.model; return o;
-      }));
+      const groups = new Map();
+      const labels = {"commandcode-goat": "Command Code GOAT", "opencode-go": "OpenCode Go",
+        "commandcode": "Command Code (general API)", "opencode": "OpenCode (pay-as-you-go)"};
+      for (const p of llmProfiles) {
+        if (!groups.has(p.provider)) {
+          const group = document.createElement("optgroup");
+          group.label = labels[p.provider] || p.provider;
+          groups.set(p.provider, group);
+        }
+        const option = document.createElement("option");
+        option.value = p.id;
+        const subscription = p.provider === "commandcode-goat" || p.provider === "opencode-go";
+        option.textContent = (subscription ? p.model : p.id+" · "+p.model) +
+          (p.vision ? " · vision" : " · metadata");
+        groups.get(p.provider).append(option);
+      }
+      $("llm-profile").replaceChildren(...groups.values());
       if (llmProfiles.some(p=>p.id===old)) $("llm-profile").value=old;
       $("llm-confirm").checked=false;
     }
-    text("llm-schedule",info.automatic ? "Automatic: "+info.automatic.profile+" · "+info.automatic.mode+" every "+info.automatic.interval_seconds+"s" : "Manual requests only.");
+    text("llm-schedule",info.automatic ? "Automatic: "+(llmProfiles.find(p=>p.id===info.automatic.profile)?.model || info.automatic.profile)+" · "+info.automatic.mode+" every "+info.automatic.interval_seconds+"s" : "Manual requests only.");
     if (!llmBusy) showLLMResult(info.latest);
     llmControls();
   } catch {

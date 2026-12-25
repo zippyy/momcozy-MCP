@@ -15,7 +15,7 @@ The image is built from this repository rather than requiring a published regist
 
 ## Optional bring-your-own-key AI inference
 
-Configure DeepSeek, Gemini, OpenRouter, OpenAI/Codex API, Anthropic, Command Code, OpenCode Console/Go, or a self-hosted compatible endpoint. The dashboard and MCP support metadata-only requests or explicitly enabled snapshot analysis, with optional scheduled requests. [Setup and privacy documentation](docs/llm.md).
+Configure DeepSeek, Gemini, OpenRouter, OpenAI/Codex API, Anthropic, Command Code GOAT, OpenCode Go (subscription model imports), OpenCode Console, or a self-hosted compatible endpoint. The dashboard and MCP support metadata-only requests or explicitly enabled snapshot analysis, with optional scheduled requests. [Setup and privacy documentation](docs/llm.md).
 
 ## Install on Proxmox or Apple Silicon
 
