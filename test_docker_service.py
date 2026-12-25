@@ -61,6 +61,14 @@ class FreshnessTests(unittest.TestCase):
         self.assertFalse(d.fresh(base | {"connected": False}))
         self.assertFalse(d.fresh(base | {"last_video": "2000-01-01T00:00:00Z"}))
 
+    def test_audio_freshness(self):
+        base = {"connected":True,"audio_units":10,"audio_sample_rate":16000,"audio_channels":1,
+                "last_audio":d.now()}
+        self.assertTrue(d.fresh_audio(base))
+        self.assertFalse(d.fresh_audio(base | {"last_audio":"2000-01-01T00:00:00Z"}))
+        self.assertFalse(d.fresh_audio(base | {"audio_units":0}))
+
+
     def test_detection_unavailable_is_not_zero(self):
         c = d.Camera("test", "192.168.1.20", Path("/nonexistent"), "hevc", 0, 8765)
         runtime = d.CameraRuntime(c)
@@ -115,7 +123,7 @@ class HTTPTests(unittest.TestCase):
             listed = rpc(client, "tools/list")
             self.assertEqual(listed.status_code, 200, listed.text)
             self.assertEqual({tool["name"] for tool in listed.json()["result"]["tools"]},
-                             {"list_cameras", "get_camera_status", "get_snapshot", "detect_person", "get_recent_detections"})
+                             {"list_cameras", "get_camera_status", "get_snapshot", "detect_person", "get_recent_detections", "get_camera_activity", "get_recent_events"})
             called = rpc(client, "tools/call", {"name": "list_cameras", "arguments": {}})
             self.assertEqual(called.status_code, 200, called.text)
             self.assertIn("test", called.text)
@@ -135,7 +143,10 @@ class DashboardTests(unittest.TestCase):
         camera.detect.return_value = {"person_count": 1}
         token = b"x" * 43
         auth = {"Authorization": "Bearer " + token.decode()}
-        app = d.make_app({"test": camera}, d.Detector("/nonexistent"), token, 8080, [])
+        activity = Mock()
+        activity.current.return_value = [{"kind":"motion","active":True}]
+        activity.recent.return_value = [{"kind":"cry","active":None}]
+        app = d.make_app({"test": camera}, d.Detector("/nonexistent"), token, 8080, [], activity)
         with TestClient(app, base_url="http://127.0.0.1:8080") as client:
             for path in ("/", "/dashboard.js", "/dashboard.css"):
                 response = client.get(path)
@@ -146,6 +157,10 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(client.get("/api/cameras").status_code, 401)
             self.assertEqual(client.get("/api/cameras/test/snapshot").status_code, 401)
             self.assertEqual(client.get("/api/cameras/test/detections").status_code, 401)
+            self.assertEqual(client.get("/api/cameras/test/activity").status_code, 401)
+            self.assertEqual(client.get("/api/cameras/test/events").status_code, 401)
+            self.assertEqual(client.get("/api/cameras/test/activity", headers=auth).json(), activity.current.return_value)
+            self.assertEqual(client.get("/api/cameras/test/events", headers=auth).json(), activity.recent.return_value)
             self.assertEqual(client.post("/api/cameras/test/detect").status_code, 401)
             camera.snapshot.assert_not_called()
             camera.detect.assert_not_called()

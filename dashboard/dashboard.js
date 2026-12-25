@@ -30,7 +30,7 @@ function lock(message = "") {
   $("snapshot").disabled = $("detect").disabled = $("unlock").disabled = false;
   $("workspace").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("token").value = ""; text("login-error", message);
-  $("camera-list").replaceChildren(); $("history").replaceChildren();
+  $("camera-list").replaceChildren(); $("history").replaceChildren(); clearActivity();
   clearPhoto(); pill("connection", "Locked", "neutral");
   $("token").focus();
 }
@@ -90,6 +90,54 @@ function showHistory(items) {
     tr.append(stamp, result, confidence); tbody.append(tr);
   }
 }
+const activityNames = {person:"Person", motion:"Motion", cry:"Cry-like audio"};
+function activityLabel(state) {
+  if (state?.active === true) return "Detected";
+  if (state?.active === false) return "Not detected";
+  return state?.status === "disabled" ? "Disabled" : "Unavailable";
+}
+function activityScore(state) {
+  if (!Number.isFinite(state?.score)) return "—";
+  return (state.score * 100).toFixed(1) + "%" + (state.kind === "motion" ? " changed" : " score");
+}
+function activityBadge(state) {
+  const b = document.createElement("span");
+  b.className = "pill " + (state?.active === true ? "ready" : state?.active === false || state?.status === "disabled" ? "neutral" : "bad");
+  b.textContent = activityLabel(state);
+  return b;
+}
+function clearActivity() {
+  $("activity-states").replaceChildren(); $("activity-events").replaceChildren();
+  $("activity-empty").hidden = false; text("activity-error","");
+}
+function showActivity(states, events) {
+  clearActivity();
+  for (const state of states) {
+    const box = document.createElement("div"); box.className = "activity-state";
+    const title = document.createElement("h3"); title.textContent = activityNames[state.kind] || state.kind;
+    const score = document.createElement("p"); score.textContent = activityScore(state);
+    box.append(title, activityBadge(state), score); $("activity-states").append(box);
+  }
+  $("activity-empty").hidden = events.length !== 0;
+  for (const event of events) {
+    const row = document.createElement("tr");
+    const stamp = document.createElement("td"); stamp.textContent = time(event.timestamp);
+    const kind = document.createElement("td"); kind.textContent = activityNames[event.kind] || event.kind;
+    const state = document.createElement("td"); state.append(activityBadge(event));
+    const score = document.createElement("td"); score.textContent = activityScore(event);
+    row.append(stamp, kind, state, score); $("activity-events").append(row);
+  }
+}
+async function activityHistory() {
+  if (!selected || !token) return;
+  const current = session, camera = selection, id = selected;
+  try {
+    const [states, events] = await Promise.all([api(endpoint("activity", id)), api(endpoint("events", id))]);
+    if (current === session && camera === selection) showActivity(states, events);
+  } catch {
+    if (current === session && camera === selection) {clearActivity(); text("activity-error","Activity unavailable.");}
+  }
+}
 async function history() {
   if (!selected || !token) return;
   const current = session, camera = selection, id = selected;
@@ -104,9 +152,9 @@ function choose(id) {
   if (id === selected) return;
   selection++; selected = id;
   $("auto").checked = false;
-  clearTimeout(imageTimer); clearPhoto(); showHistory([]);
+  clearTimeout(imageTimer); clearPhoto(); showHistory([]); clearActivity();
   text("detect-error","");
-  showStatus(); history();
+  showStatus(); history(); activityHistory();
 }
 async function refreshStatus() {
   if (!token || statusBusy) return;
@@ -119,13 +167,13 @@ async function refreshStatus() {
     pill("connection", "Connected", "ready"); text("connection-note", "");
     if (!cameras.some(c => c.camera_id === selected)) choose(cameras[0]?.camera_id || "");
     showStatus();
-    await history();
+    await Promise.all([history(), activityHistory()]);
   } catch {
     if (current === session) {
       pill("connection", "Connection lost", "bad");
       text("connection-note", "Retrying camera status…");
       cameras = []; showStatus();
-      showHistory([]); clearPhoto();
+      showHistory([]); clearActivity(); clearPhoto();
     }
   } finally {
     if (current === session) {
@@ -164,7 +212,7 @@ async function detect() {
   try {
     const result = await api(endpoint("detect", id), "POST");
     if (current === session && camera === selection) {
-      await history();
+      await Promise.all([history(), activityHistory()]);
       if (result.error) text("detect-error", result.error);
     }
   } catch {

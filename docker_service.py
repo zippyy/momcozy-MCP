@@ -25,6 +25,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response
 import uvicorn
+import camera_events as ce
 
 LOG = logging.getLogger("momcozy")
 CONFIG = Path("/config")
@@ -116,6 +117,16 @@ def fresh(st, max_age=15):
         return False
 
 
+def fresh_audio(st, max_age=10):
+    try:
+        stamp = dt.datetime.fromisoformat(st["last_audio"].replace("Z", "+00:00"))
+        age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
+        return bool(st["connected"] and st["audio_units"] > 0 and
+                    st["audio_sample_rate"] > 0 and st["audio_channels"] > 0 and -5 <= age <= max_age)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
 class History:
     """Bounded metadata-only history, no images or audio."""
     def __init__(self, path):
@@ -144,7 +155,8 @@ class History:
 
 
 class CameraRuntime:
-    def __init__(self, cfg, database=None):
+    def __init__(self, cfg, database=None, activity=None):
+        self.activity = activity
         self.database = database
         self.cfg = cfg
         self.base = f"http://127.0.0.1:{cfg.port}"
@@ -201,17 +213,18 @@ class CameraRuntime:
             self.detect(detector)
 
     def status(self):
-        st = {"camera_id": self.cfg.id, "connected": False, "ready": False, "state": "unavailable"}
+        st = {"camera_id": self.cfg.id, "connected": False, "ready": False, "audio_ready": False, "state": "unavailable"}
         try:
             if self.proc is None or self.proc.poll() is not None:
                 return st
             with request_local(self.base + "/status") as resp:
                 raw = json.loads(resp.read(65536))
             for k in ("codec", "connected", "state", "width", "height", "fps",
-                      "video_units", "keyframes", "last_video"):
+                      "video_units", "keyframes", "last_video", "audio_sample_rate", "audio_channels", "audio_units", "last_audio"):
                 if k in raw:
                     st[k] = raw[k]
             st["ready"] = fresh(raw)
+            st["audio_ready"] = fresh_audio(raw)
         except (OSError, ValueError, TypeError):
             pass
         return st
@@ -254,6 +267,13 @@ class CameraRuntime:
                 self.database.append(self.cfg.id, result)
             except sqlite3.Error:
                 LOG.warning("Metadata history write failed for %s", self.cfg.id)
+        if self.activity is not None:
+            if "error" in result:
+                self.activity.update(self.cfg.id, "person", None, status="inference_unavailable")
+            else:
+                scores = [v["confidence"] for v in result["detections"]]
+                self.activity.update(self.cfg.id, "person", bool(result["person_count"]),
+                                     max(scores) if scores else 0.0)
         return result
 
     def recent(self, limit=20):
@@ -316,11 +336,12 @@ DASHBOARD_FILES = {
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None):
         self.inner = inner
         self.token = token
         self.cameras = cameras
         self.detector = detector
+        self.activity = activity
         self.allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{port}", f"localhost:{port}"}
         self.allowed_hosts.update(host.lower() for host in allowed_hosts)
 
@@ -352,7 +373,7 @@ class BearerApp:
         if path == "/api/cameras" and method == "GET":
             statuses = await run_in_threadpool(lambda: [c.status() for c in self.cameras.values()])
             return JSONResponse(statuses, headers=DASHBOARD_HEADERS)
-        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect)", path)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events)", path)
         if not match or match[1] not in self.cameras:
             return JSONResponse({"error": "Unknown camera or endpoint"}, status_code=404, headers=DASHBOARD_HEADERS)
         camera = self.cameras[match[1]]
@@ -360,6 +381,12 @@ class BearerApp:
         if method != ("POST" if action == "detect" else "GET"):
             return JSONResponse({"error": "Method not allowed"}, status_code=405, headers=DASHBOARD_HEADERS)
         try:
+            if action in ("events", "activity"):
+                if self.activity is None:
+                    return JSONResponse([], headers=DASHBOARD_HEADERS)
+                fn = self.activity.current if action == "activity" else self.activity.recent
+                result = await run_in_threadpool(fn, match[1])
+                return JSONResponse(result, headers=DASHBOARD_HEADERS)
             if action == "snapshot":
                 jpg = await run_in_threadpool(camera.snapshot)
                 return Response(jpg, media_type="image/jpeg", headers=DASHBOARD_HEADERS)
@@ -399,7 +426,7 @@ class BearerApp:
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -439,7 +466,21 @@ def make_app(cameras, detector, token, port, allowed_hosts):
             raise ValueError("limit must be 1–500")
         return get(camera_id).recent(limit)
 
-    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts)
+    @mcp.tool()
+    def get_camera_activity(camera_id: str) -> list[dict]:
+        """Current person, motion and cry-like audio metadata. Null active means unavailable or disabled."""
+        get(camera_id)
+        return activity.current(camera_id) if activity is not None else []
+
+    @mcp.tool()
+    def get_recent_events(camera_id: str, limit: int = 50) -> list[dict]:
+        """Recent activity transitions; no footage or audio. Not an infant-safety assessment."""
+        get(camera_id)
+        if not 1 <= limit <= 1000:
+            raise ValueError("limit must be 1–1000")
+        return activity.recent(camera_id, limit) if activity is not None else []
+
+    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity)
 
 
 def main():
@@ -457,6 +498,11 @@ def main():
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=3) as resp:
                 return 0 if resp.status == 200 else 1
         configs = read_config()
+        path = CONFIG / "features.json"
+        raw_features = json.loads(private_file(CONFIG, "features.json").read_text()) if path.exists() or path.is_symlink() else {}
+        flags, thresholds, mqtt_config, push_config = ce.settings(
+            raw_features, [c.id for c in configs],
+            lambda name: private_file(CONFIG, name).read_text().strip())
     except Exception:
         if args.healthcheck:
             return 1
@@ -483,21 +529,47 @@ def main():
         database = History("/data/detections.sqlite3")
     except sqlite3.Error:
         raise SystemExit("Cannot open /data metadata database; check directory ownership") from None
-    cameras = {c.id: CameraRuntime(c, database) for c in configs}
+    try:
+        event_db = ce.EventHistory("/data/activity.sqlite3")
+        mqtt = ce.MQTT(mqtt_config) if mqtt_config else None
+        push = ce.Push(push_config) if push_config else None
+    except Exception:
+        raise SystemExit("Cannot initialize activity or optional integrations; check config and dependencies") from None
+    activity = ce.Activity(configs, flags, event_db, mqtt, push)
+    cameras = {c.id: CameraRuntime(c, database, activity) for c in configs}
+    workers = [ce.ActivityWorker(camera, kind, activity, thresholds)
+               for camera in cameras.values() for kind in ("motion", "cry")
+               if flags[camera.cfg.id][kind]]
+    activity_stop = threading.Event()
+    def expiration_loop():
+        while not activity_stop.wait(3):
+            activity.expire()
+    expiration = threading.Thread(target=expiration_loop, daemon=True)
     detector = Detector(os.getenv("MOMCOZY_MODEL", "/opt/models/yolo11n.pt"))
-    app = make_app(cameras, detector, token, port, hosts)
+    app = make_app(cameras, detector, token, port, hosts, activity)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:
+        if mqtt: mqtt.start(activity)
+        if push: push.start()
+        expiration.start()
         for camera in cameras.values():
             camera.start(detector)
+        for worker in workers:
+            worker.start()
         uvicorn.run(app, host=bind, port=port, access_log=False, timeout_graceful_shutdown=20)
     finally:
         for camera in cameras.values():
             camera.stop.set()
+        activity_stop.set()
+        for worker in workers:
+            if worker.thread.is_alive():
+                worker.thread.join(timeout=6)
         for camera in cameras.values():
             if camera.thread is not None:
                 camera.thread.join(timeout=8)
+        if mqtt: mqtt.stop()
+        if push and push.thread.is_alive(): push.stop()
     return 0
 
 

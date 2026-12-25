@@ -15,6 +15,7 @@ RUN python3 /src/prepare_lan_repair.py --self-test && \
 
 FROM python:3.12-slim-bookworm
 ARG INSTALL_AI=1
+ARG INSTALL_CRY=1
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
     HOME=/data YOLO_CONFIG_DIR=/data/ultralytics \
     MOMCOZY_MODEL=/opt/models/yolo11n.pt OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
@@ -33,13 +34,20 @@ RUN pip install -r requirements.txt && \
 COPY --from=bridge --chmod=0755 /out/bm04-lan /usr/local/bin/bm04-lan
 # A host checkout may have umask 077. Normalize only public image code,
 # not mounted camera credentials, and test with the unprivileged image user.
-COPY --chmod=0644 docker_service.py test_docker_service.py ./
+COPY --chmod=0644 requirements-events.txt requirements-cry.txt camera_events.py ./
+RUN pip install -r requirements-events.txt && \
+    if [ "$INSTALL_CRY" = "1" ]; then \
+      pip install -r requirements-cry.txt && python camera_events.py; \
+    fi && \
+    if [ "$INSTALL_AI" = "1" ]; then YOLO_CONFIG_DIR=/tmp/yolo-build python -c "import torch, cv2, ultralytics"; fi
+COPY --chmod=0644 docker_service.py test_docker_service.py test_camera_events.py ./
 RUN mkdir -p /app/dashboard && chmod 0755 /app/dashboard
 COPY --chmod=0644 dashboard/index.html dashboard/dashboard.css dashboard/dashboard.js /app/dashboard/
 RUN mkdir -p /config /data && chmod 755 /app /data
 USER 1000:1000
 RUN test -r /app/docker_service.py && test -x /usr/local/bin/bm04-lan && \
-    python -m unittest -v test_docker_service && \
-    if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.pt; fi
+    python -m unittest -v test_docker_service test_camera_events && \
+    if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.pt; fi && \
+    if [ "$INSTALL_CRY" = "1" ]; then test -r /opt/models/yamnet.tflite; fi
 EXPOSE 8080
 ENTRYPOINT ["python", "/app/docker_service.py"]

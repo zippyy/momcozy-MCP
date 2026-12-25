@@ -9,7 +9,7 @@ Self-hosted, local-first camera streaming and MCP for the Momcozy BM04. The dire
 - Native Go Tuya 3.3 LAN bridge for each configured BM04, with the verified split-record repair. No Android, emulator, Frida, Momcozy app, cloud API session, or host Go/Python installation at runtime for the tested LAN path.
 - FFmpeg snapshots from fresh HEVC keyframes, independent camera sessions, reconnect/backoff, and automatic container restart.
 - Authenticated MCP Streamable HTTP at `/mcp`; local CPU person detection (YOLO11n), optionally scheduled per camera. Metadata only, no footage recording.
-- Persistent SQLite history: up to 500 recent inference results per camera, including errors. Results remain private on the host; the model cannot establish whether an infant is safe.
+- Persistent SQLite history: up to 500 recent person inference results and 1000 activity transitions per camera, including unavailable states. Results remain private on the host; the model cannot establish whether an infant is safe.
 
 The image is built from this repository rather than requiring a published registry image. The build needs internet access to download base images, dependencies and the official model weights. Runtime inference uses local weights; no hosted AI service is needed. Review third-party dependencies' and model weights' licenses before redistribution.
 
@@ -62,7 +62,7 @@ Edit `config/cameras.json` to replace `CAMERA_PRIVATE_IP` with the camera's actu
 }
 ```
 
-`detection_interval` is seconds (5–3600); use 0 for on-demand only. Start with one camera; validate playback before enabling additional cameras or continuous inference. For a faster transport-only build, set `INSTALL_AI=0` in `.env` and set detection intervals to 0. The full default build includes local model weights and CPU dependencies.
+`detection_interval` is seconds (5–3600); use 0 for on-demand only. Start with one camera; validate playback before enabling additional cameras or continuous inference. For a faster transport-only build, set `INSTALL_AI=0` and `INSTALL_CRY=0` in `.env` and set detection intervals to 0. The full default build includes local model weights and CPU dependencies.
 
 ```sh
 docker compose build
@@ -102,6 +102,8 @@ Default URL: `http://127.0.0.1:8080/mcp`. Transport: Streamable HTTP, with `Auth
 | `get_snapshot(camera_id)` | Live JPEG from a fresh keyframe |
 | `detect_person(camera_id)` | Local detection: count, confidence, normalized bounding boxes |
 | `get_recent_detections(camera_id, limit)` | Bounded persistent history, newest first |
+| `get_camera_activity(camera_id)` | Current person, motion and cry-like audio states |
+| `get_recent_events(camera_id, limit)` | Recent activity transitions, metadata only |
 
 The following verifies the endpoint and camera list without exposing the API token or footage:
 
@@ -142,6 +144,10 @@ The dashboard displays camera aliases, stream readiness, resolution/FPS, recent 
 
 When accessing it remotely, use an SSH tunnel or a trusted HTTPS reverse proxy with the exact approved Host and the authorization header. Never expose the cameras or dashboard to the internet. A successful detection is not a safety assessment; errors remain distinct from zero detections.
 
+## Motion, cry-like audio, Home Assistant and notifications
+
+See [setup and integration guide](docs/integrations.md). The optional local activity workers use grayscale frame differences and a bundled CPU YAMNet audio classifier. Set up `config/features.json` from `features.example.json`, using your configured camera aliases. MQTT discovery and direct ntfy delivery remain disabled until you explicitly configure and enable them. The dashboard and MCP expose activity state and history. No audio or video is stored by these workers.
+
 ## Local AI
 
 The default build downloads the official YOLO11n weights once into the image. Use only trusted model files; a custom `.pt` model requires an additional read-only volume and `MOMCOZY_MODEL` pointing at its container path. Inference runs on CPU with telemetry sync disabled. Camera frames are decoded on demand in memory. Continuous detection stores metadata only in `data/detections.sqlite3`; back up or delete that private file when appropriate. No detections and detector unavailable are distinct states. The generic model has not been validated on infants or infrared scenes.
@@ -167,4 +173,4 @@ Never commit the patched dependency copy, credentials, local database, footage o
 - Verified on a real BM04: account authentication/device listing, direct LAN connection, corrected HEVC IDRs (8/8 identical), clean playback. Native app bridge and its JPEG snapshots were also confirmed earlier.
 - Docker service: Python tests verify configuration, token authorization, MCP protocol/tool calls, image responses, stale stream rejection, and bounded metadata persistence. Build includes Go repair tests and bridge tests; CI is configured for amd64 and arm64 builds.
 - **ARM64 Docker smoke test:** image built successfully on an Apple Silicon Mac; the non-root service, native bridge, and authenticated MCP listener started. FFplay recognized 1280×720 HEVC at 25 fps, and repeated local YOLO inference results were written to SQLite. Positive person detections were reported with confidence scores of 0.728 and 0.477, followed by zero-person results. A longer decoder error check is still needed; this is not evidence of infant detection or safety.
-- **Pending:** amd64 Docker hardware test, standalone test with all other bridges/emulators stopped, clean full-quality stream comparison; extended uptime; simultaneous cameras, audio decode/cry detection, motion detection, additional dashboard/live-video features, notifications, infant-specific model assessment, and recovery after camera power loss. Do not treat the preview as a production monitor.
+- **Pending:** amd64 Docker hardware test, standalone test with all other bridges/emulators stopped, clean full-quality stream comparison; extended uptime; simultaneous cameras, new motion and cry-like audio workers on real BM04 media, actual MQTT/Home Assistant, Hermes and ntfy integration delivery, additional dashboard/live-video features, infant-specific model assessment, and recovery after camera power loss. Do not treat the preview as a production monitor.

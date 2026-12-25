@@ -4,11 +4,13 @@ services:
       context: .
       args:
         INSTALL_AI: "${INSTALL_AI:-1}"
+        INSTALL_CRY: "${INSTALL_CRY:-1}"
     image: momcozy-mcp:local
     # The Go LAN client advertises a local UDP candidate; use a bridged Linux host/VM.
     network_mode: host
     init: true
     restart: unless-stopped
+    stop_grace_period: 35s
     user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       MOMCOZY_BIND: "${MOMCOZY_BIND:-127.0.0.1}"

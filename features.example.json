@@ -1,0 +1,32 @@
+{
+  "cameras": {
+    "nursery": {
+      "motion": true,
+      "cry": true
+    }
+  },
+  "motion": {
+    "changed_fraction": 0.035,
+    "pixel_delta": 20
+  },
+  "cry": {
+    "confidence": 0.45
+  },
+  "mqtt": {
+    "enabled": false,
+    "host": "MQTT_BROKER_HOST",
+    "port": 8883,
+    "tls": true,
+    "instance": "momcozy",
+    "discovery_prefix": "homeassistant",
+    "username": "momcozy",
+    "password_file": "mqtt-password"
+  },
+  "ntfy": {
+    "enabled": false,
+    "url": "https://ntfy.example.com/private-topic",
+    "token_file": "ntfy-token",
+    "events": ["cry", "motion"],
+    "cooldown_seconds": 120
+  }
+}

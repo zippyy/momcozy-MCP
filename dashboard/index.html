@@ -51,6 +51,13 @@
           <div class="card-footer"><label class="check"><input type="checkbox" id="auto"> Refresh every 15 seconds</label><span class="small muted">Snapshot preview, not continuous video</span></div>
           <p id="snapshot-error" class="error" role="status"></p>
         </section>
+        <section class="card events" aria-labelledby="activity-title">
+          <div class="card-header"><div><h2 id="activity-title">Activity</h2><p class="small muted">Local motion, person, and cry-like audio classification</p></div></div>
+          <div id="activity-states" class="activity-states"></div>
+          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Activity</th><th>State</th><th>Score</th></tr></thead><tbody id="activity-events"></tbody></table></div>
+          <p id="activity-empty" class="muted empty">No activity events yet.</p>
+          <p id="activity-error" class="error" role="status"></p>
+        </section>
         <section class="card events" aria-labelledby="events-title">
           <div class="card-header"><div><h2 id="events-title">Person detections</h2><p class="small muted">Recent local inference results</p></div><button id="detect" class="quiet">Detect now</button></div>
           <p id="detect-error" class="error" role="status"></p>

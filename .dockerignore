@@ -16,3 +16,8 @@
 !dashboard/index.html
 !dashboard/dashboard.css
 !dashboard/dashboard.js
+
+!camera_events.py
+!requirements-events.txt
+!requirements-cry.txt
+!test_camera_events.py
