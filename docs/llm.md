@@ -8,7 +8,7 @@ Choose an exact model identifier available on your account. A model may be text-
 
 | Provider setting | API implementation | Vision |
 |---|---|---|
-| `deepseek` | DeepSeek chat | Metadata only |
+| `deepseek` | DeepSeek chat | `deepseek-flash` (V4.1 Flash); Pro metadata-only |
 | `gemini` | Google Gemini generateContent | Model-dependent |
 | `openrouter` | OpenRouter chat | Model-dependent |
 | `openai` | OpenAI Responses or chat | Model-dependent |
@@ -21,7 +21,7 @@ Choose an exact model identifier available on your account. A model may be text-
 
 Codex here means a model accessible through the OpenAI **platform API**, not the Codex CLI, an agent session, or a ChatGPT subscription login. No browser cookies, OAuth tokens or session extraction. Command Code and OpenCode each receive an isolated request session ID. For older or alternate OpenCode gateways, use a custom base URL.
 
-Provider docs: [DeepSeek](https://api-docs.deepseek.com/), [Gemini](https://ai.google.dev/gemini-api/docs), [OpenRouter](https://openrouter.ai/docs), [OpenAI](https://platform.openai.com/docs/api-reference/responses), [Anthropic](https://docs.anthropic.com/), [Command Code](https://commandcode.ai/), [OpenCode](https://opencode.ai/docs/).
+Provider docs: [DeepSeek vision](https://api-docs.deepseek.com/guides/vision/), [Gemini](https://ai.google.dev/gemini-api/docs), [OpenRouter](https://openrouter.ai/docs), [OpenAI](https://platform.openai.com/docs/api-reference/responses), [Anthropic](https://docs.anthropic.com/), [Command Code](https://commandcode.ai/), [OpenCode](https://opencode.ai/docs/).
 
 ## Configure on the Docker host
 
@@ -36,8 +36,8 @@ docker compose up -d --build
 Use the interactive setup helper (Python 3 on the host, standard library only). Keys are entered without echo; leave blank to reuse an existing key. These examples are alternatives, not mandatory; the exact model must be available to your account.
 
 ```sh
-# Metadata only
-python3 configure_llm.py --provider deepseek --model deepseek-flash --camera nursery
+# DeepSeek Flash supports snapshots; save a camera region first
+python3 configure_llm.py --provider deepseek --model deepseek-flash --camera nursery --vision
 
 # Opt in to snapshot analysis; default crop uses your saved camera region
 python3 configure_llm.py --provider gemini --model gemini-3.6-flash --camera nursery --vision
@@ -48,7 +48,7 @@ python3 configure_llm.py --provider openrouter --model YOUR_MODEL --camera nurse
 docker compose restart momcozy
 ```
 
-The helper adds profiles to `config/llm.json` and writes separate mode-600 `config/llm-<profile>-key` files. The config directory is excluded from Git and Docker build context. Multiple profiles can coexist. Use `--profile` to assign a unique name, `--protocol messages` or `--protocol responses` for providers/models requiring those formats. Full-frame vision requires explicitly setting `--image-scope full`; otherwise save a crib region in the dashboard first. If no saved region exists, cropped vision fails closed.
+The helper adds profiles to `config/llm.json` and writes separate mode-600 `config/llm-<profile>-key` files. The config directory is excluded from Git and Docker build context. Multiple profiles can coexist. Use `--profile` to assign a unique name, `--protocol messages` or `--protocol responses` for providers/models requiring those formats. Full-frame vision requires explicitly setting `--image-scope full`; otherwise save a crib region in the dashboard first. If no saved region exists, cropped vision fails closed. Existing metadata-only DeepSeek profiles remain metadata-only until you rerun setup with `--vision` (leave the key prompt blank to reuse your key). DeepSeek Flash snapshot requests use non-thinking mode to keep latency and output-token usage bounded.
 
 For a locally running Ollama/LM Studio/vLLM-compatible service, set the appropriate local address and model:
 

@@ -34,9 +34,9 @@ class TestLLM(unittest.TestCase):
                 continue
             for protocol in protocols:
                 with self.subTest(provider=provider, protocol=protocol):
-                    p = parse_profile("test", {"provider": provider, "model": "model",
-                                      "protocol": protocol, "api_key_file": "llm-test-key"}, lambda _: "secret-key")
-                    request = make_request(p, {"test": 1}, b"jpeg" if provider != "deepseek" else None)
+                    p = parse_profile("test", {"provider": provider, "model": "deepseek-flash" if provider == "deepseek" else "model",
+                                      "protocol": protocol, "api_key_file": "llm-test-key", "vision": True}, lambda _: "secret-key")
+                    request = make_request(p, {"test": 1}, b"jpeg")
                     body = json.loads(request.data)
                     self.assertNotIn("secret-key", request.full_url)
                     self.assertNotIn("secret-key", request.data.decode())
@@ -45,12 +45,50 @@ class TestLLM(unittest.TestCase):
                         self.assertTrue(request.get_header("Commandcode-session-id"))
                     if provider.startswith("opencode"):
                         self.assertTrue(request.get_header("X-opencode-session"))
-                    if provider != "deepseek":
-                        self.assertIn(base64.b64encode(b"jpeg").decode(), request.data.decode())
+                    self.assertIn(base64.b64encode(b"jpeg").decode(), request.data.decode())
                     self.assertEqual(parse_response(p, response(protocol), "vision"), RESULT)
                     self.assertEqual(parse_response(p, response(protocol), "metadata")["person_observation"], "not_assessed")
                     if provider in ("openai", "codex") and protocol == "responses":
                         self.assertIs(body["store"], False)
+
+    def test_deepseek_flash_vision(self):
+        raw = {"provider": "deepseek", "model": "deepseek-flash", "vision": True,
+               "api_key_file": "llm-test-key", "image_scope": "full"}
+        for model in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"):
+            profile = parse_profile("test", dict(raw, model=model), lambda _: "test-key")
+            self.assertTrue(profile.public(True)["vision"])
+            self.assertFalse(profile.public(False)["vision"])
+        with self.assertRaises(ValueError):
+            parse_profile("test", dict(raw, model="deepseek-v4-pro"), lambda _: "test-key")
+        settings = parse_settings({"enabled": True, "cameras": ["nursery"], "allow_images": True,
+                                   "profiles": {"test": raw}}, ["nursery"], lambda _: "test-key")
+        jpg = io.BytesIO()
+        Image.new("RGB", (1280, 720), "red").save(jpg, format="JPEG")
+        camera = Mock()
+        camera.recent.return_value = []
+        camera.snapshot.return_value = jpg.getvalue()
+        transport = Mock(return_value=response("chat"))
+        service = LLMService(settings, {"nursery": camera}, transport=transport)
+        self.assertTrue(service.info("nursery")["profiles"][0]["vision"])
+        with self.assertRaises(LLMError):
+            service.analyze("nursery", "test", "vision", False)
+        camera.snapshot.assert_not_called()
+        transport.assert_not_called()
+        result = service.analyze("nursery", "test", "vision", True)
+        self.assertEqual(result["person_observation"], "visible")
+        req = transport.call_args[0][0]
+        self.assertEqual(req.full_url, "https://api.deepseek.com/chat/completions")
+        body = json.loads(req.data)
+        self.assertEqual(body["model"], "deepseek-flash")
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+        self.assertEqual(body["messages"][1]["content"][0]["type"], "text")
+        image_url = body["messages"][1]["content"][1]["image_url"]["url"]
+        self.assertTrue(image_url.startswith("data:image/jpeg;base64,"))
+        with Image.open(io.BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as im:
+            self.assertEqual(im.size, (960, 540))
+        body = json.loads(make_request(settings[2]["test"], {}).data)
+        self.assertIsInstance(body["messages"][1]["content"], str)
+        self.assertNotIn("thinking", body)
 
     def test_metadata_only(self):
         camera = Mock()

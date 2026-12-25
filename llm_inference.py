@@ -122,8 +122,9 @@ def parse_profile(name, raw, read_key):
         base += "/anthropic/v1" if protocol == "messages" else "/openai/v1"
     base = checked_base(base, insecure)
     vision = boolean(raw, "vision")
-    if vision and provider == "deepseek":
-        raise ValueError("DeepSeek preset is metadata-only")
+    if vision and provider == "deepseek" and model not in (
+            "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"):
+        raise ValueError("DeepSeek vision requires deepseek-flash (or a supported Flash alias)")
     scope = raw.get("image_scope", "region")
     if scope not in ("region", "full"):
         raise ValueError("Invalid image scope")
@@ -200,6 +201,9 @@ def make_request(profile, metadata, image=None):
             parts.append({"type": "image_url", "image_url": {"url": uri}})
         body = {"model": p.model, "messages": [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": parts if uri else prompt}], "max_tokens": p.max_tokens}
+        if p.provider == "deepseek" and uri:
+            # Keep one-shot visual observations within the short completion budget.
+            body["thinking"] = {"type": "disabled"}
         if p.provider == "openai":
             body["max_completion_tokens"] = body.pop("max_tokens")
         path = "/chat/completions"
