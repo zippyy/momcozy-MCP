@@ -1,6 +1,7 @@
 """Local motion/audio classifications and opt-in metadata integrations."""
 from __future__ import annotations
 
+from collections import deque
 import datetime as dt
 import json
 import logging
@@ -24,6 +25,8 @@ YAMNET = Path("/opt/models/yamnet.tflite")
 MODEL_URL = "https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite"
 LABEL = "Baby cry, infant cry"
 WIDTH, HEIGHT = 160, 90
+AUDIO_SAMPLES = 15600
+DIAGNOSTIC_SECONDS = 300
 WARNING = "Experimental activity classification; not an infant safety, breathing or medical assessment."
 
 
@@ -35,6 +38,12 @@ def bounded_number(value, low, high):
     if type(value) not in (float, int) or not math.isfinite(value) or not low <= value <= high:
         raise ValueError("Feature threshold outside supported range")
     return value
+
+
+def bounded_int(value, low, high):
+    if type(value) is not int:
+        raise ValueError("Expected an integer threshold")
+    return bounded_number(value, low, high)
 
 
 def settings(raw, camera_ids, read_secret):
@@ -52,13 +61,21 @@ def settings(raw, camera_ids, read_secret):
         result[camera] = {k: v.get(k, False) for k in ("motion", "cry")}
     motion = raw.get("motion", {})
     cry = raw.get("cry", {})
-    if not isinstance(motion, dict) or not isinstance(cry, dict):
+    person = raw.get("person", {})
+    if not all(isinstance(v, dict) for v in (motion, cry, person)):
         raise ValueError("Invalid feature thresholds")
     thresholds = {
-        "motion": bounded_number(motion.get("changed_fraction", .035), .005, .5),
-        "pixel_delta": int(bounded_number(motion.get("pixel_delta", 20), 5, 100)),
-        "cry": bounded_number(cry.get("confidence", .45), .05, .99),
+        "motion": bounded_number(motion.get("changed_fraction", .018), .005, .5),
+        "pixel_delta": bounded_int(motion.get("pixel_delta", 14), 5, 100),
+        "cry": bounded_number(cry.get("confidence", .20), .05, .99),
+        "cry_confirm_windows": bounded_int(cry.get("confirm_windows", 2), 1, 4),
+        "cry_max_gain": bounded_number(cry.get("max_gain", 6.0), 1, 12),
+        "cry_min_rms_dbfs": bounded_number(cry.get("min_rms_dbfs", -65), -90, -30),
+        "person": bounded_number(person.get("confidence", .22), .05, .9),
+        "person_image_size": bounded_int(person.get("image_size", 960), 320, 1280),
     }
+    if thresholds["person_image_size"] % 32:
+        raise ValueError("Person image size must be a multiple of 32")
     mqtt = raw.get("mqtt", {})
     ntfy = raw.get("ntfy", {})
     if not isinstance(mqtt, dict) or not isinstance(ntfy, dict):
@@ -138,6 +155,7 @@ class Activity:
         self.lock = threading.Lock()
         self.states = {}
         self.freshness = {}
+        self.observations = {}
         self.ttl = {}
         for c in cameras:
             for kind in KINDS:
@@ -145,9 +163,10 @@ class Activity:
                 enabled = kind == "person" or flags[c.id][kind]
                 self.states[key] = dict(camera_id=c.id, kind=kind, active=None, score=None,
                                         timestamp=None, status="waiting" if enabled else "disabled")
+                self.observations[key] = deque(maxlen=1024)
                 self.ttl[key] = max(60, c.interval * 2 + 30) if kind == "person" else 12
 
-    def update(self, camera, kind, active, score=None, status=None, stale_before=None):
+    def update(self, camera, kind, active, score=None, status=None, stale_before=None, metrics=None):
         key = (camera, kind)
         with self.lock:
             old = self.states[key]
@@ -157,14 +176,31 @@ class Activity:
             if stale_before is not None and self.freshness.get(key, 0) >= stale_before:
                 return
             reason = status or ("available" if active is not None else "unavailable")
-            if active is None:
+            # A warming-up observation can have a usable score but no confirmed state.
+            if active is None and reason != "warming_up":
                 score = None
+            if score is not None and not math.isfinite(float(score)):
+                score = None
+            measurements = {
+                k: round(float(v), 4) for k, v in (metrics or {}).items()
+                if k in {"threshold", "audio_rms_dbfs", "audio_peak_dbfs", "gain_db",
+                         "raw_score", "boosted_score", "audio_gate_dbfs"}
+                and type(v) in (int, float) and math.isfinite(v)
+            }
             changed = active is not old["active"] or reason != old["status"]
             event = dict(camera_id=camera, kind=kind, active=active,
                          score=None if score is None else round(float(score), 4),
                          timestamp=timestamp(), status=reason)
+            if measurements:
+                event["metrics"] = measurements
             self.states[key] = event
-            self.freshness[key] = time.monotonic()
+            observed_at = time.monotonic()
+            self.freshness[key] = observed_at
+            if score is not None:
+                samples = self.observations[key]
+                while samples and samples[0][0] < observed_at - DIAGNOSTIC_SECONDS:
+                    samples.popleft()
+                samples.append((observed_at, event["score"], measurements.get("audio_rms_dbfs")))
             if changed:
                 try:
                     self.db.append(camera, event)
@@ -180,7 +216,26 @@ class Activity:
 
     def current(self, camera=None):
         with self.lock:
-            return [dict(v) for (alias, _), v in self.states.items() if camera is None or camera == alias]
+            result = []
+            cutoff = time.monotonic() - DIAGNOSTIC_SECONDS
+            for key, state in self.states.items():
+                if camera is not None and camera != key[0]:
+                    continue
+                value = dict(state)
+                measurements = dict(state.get("metrics", {}))
+                samples = self.observations[key]
+                while samples and samples[0][0] < cutoff:
+                    samples.popleft()
+                if samples:
+                    measurements["peak_score_5m"] = max(row[1] for row in samples)
+                    measurements["samples_5m"] = len(samples)
+                    levels = [row[2] for row in samples if row[2] is not None]
+                    if levels:
+                        measurements["peak_audio_rms_dbfs_5m"] = max(levels)
+                if measurements:
+                    value["metrics"] = measurements
+                result.append(value)
+            return result
 
     def republish(self, mqtt):
         with self.lock:
@@ -265,6 +320,34 @@ class CryModel:
             raise ValueError("Invalid classification score")
         return value
 
+    def observe(self, data, max_gain, min_rms_dbfs):
+        """Score original and cautiously amplified audio; report levels without retaining samples."""
+        np = self.np
+        samples = np.frombuffer(data, dtype="<f4")
+        if len(samples) != AUDIO_SAMPLES or not np.isfinite(samples).all():
+            raise ValueError("Invalid audio window")
+        samples = np.clip(samples, -1, 1)
+        centered = samples - samples.mean()
+        rms = float(np.sqrt(np.mean(centered ** 2)))
+        peak = float(np.max(np.abs(centered)))
+        rms_db = 20 * math.log10(max(rms, 1e-6))
+        peak_db = 20 * math.log10(max(peak, 1e-6))
+        raw_score = self.score(data)
+        gain = 1.0
+        boosted_score = raw_score
+        if rms_db >= min_rms_dbfs and rms > 0 and peak > 0:
+            # Aim for -22 dBFS RMS, but never overdrive peaks or amplify silence.
+            gain = max(1.0, min(max_gain, .08 / rms, .98 / peak))
+            if gain > 1.05:
+                boosted_score = self.score((centered * gain).astype("<f4").tobytes())
+            else:
+                gain = 1.0
+        return max(raw_score, boosted_score), {
+            "raw_score": raw_score, "boosted_score": boosted_score,
+            "gain_db": 20 * math.log10(gain), "audio_rms_dbfs": rms_db,
+            "audio_peak_dbfs": peak_db, "audio_gate_dbfs": min_rms_dbfs,
+        }
+
 
 def install_model(path=YAMNET):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,9 +421,11 @@ class ActivityWorker:
                     self.stop.wait(3)
                     continue
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                latch = Latch(on=2, off=3)
+                latch = (Latch(on=2, off=3) if self.kind == "motion"
+                         else Latch(on=self.thresholds["cry_confirm_windows"], off=6))
                 previous = None
-                size = WIDTH*HEIGHT if self.kind == "motion" else 15600*4
+                # Half-window stride provides 50% overlap for cries that straddle boundaries.
+                size = WIDTH*HEIGHT if self.kind == "motion" else AUDIO_SAMPLES*2
                 while not self.stop.is_set():
                     data = read_window(proc, size, self.stop)
                     if data is None:
@@ -350,11 +435,20 @@ class ActivityWorker:
                         if old is None:
                             continue
                         score = motion_fraction(old, data, self.thresholds["pixel_delta"])
+                        metrics = {}
+                        eligible = True
                     else:
-                        score = model.score(data)
-                    state = latch.feed(score >= self.thresholds[self.kind])
+                        old, previous = previous, data
+                        if old is None:
+                            continue
+                        score, metrics = model.observe(old + data, self.thresholds["cry_max_gain"],
+                                                       self.thresholds["cry_min_rms_dbfs"])
+                        eligible = metrics["audio_rms_dbfs"] >= self.thresholds["cry_min_rms_dbfs"]
+                    metrics["threshold"] = self.thresholds[self.kind]
+                    state = latch.feed(eligible and score >= self.thresholds[self.kind])
                     self.activity.update(self.camera.cfg.id, self.kind, state, score,
-                                         "available" if state is not None else "warming_up")
+                                         "available" if state is not None else "warming_up",
+                                         metrics=metrics)
             except Exception:
                 LOG.warning("%s worker unavailable for %s", self.kind, self.camera.cfg.id)
             finally:

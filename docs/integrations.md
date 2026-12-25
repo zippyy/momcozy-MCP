@@ -23,14 +23,15 @@ Edit `config/features.json` before starting if your camera alias is not `nursery
     "nursery": {"motion": true, "cry": true},
     "second": {"motion": true, "cry": false}
   },
-  "motion": {"changed_fraction": 0.035, "pixel_delta": 20},
-  "cry": {"confidence": 0.45},
+  "motion": {"changed_fraction": 0.018, "pixel_delta": 14},
+  "cry": {"confidence": 0.20, "confirm_windows": 2, "max_gain": 6.0, "min_rms_dbfs": -65},
+  "person": {"confidence": 0.22, "image_size": 960},
   "mqtt": {"enabled": false},
   "ntfy": {"enabled": false}
 }
 ```
 
-Only include configured cameras; a missing alias or feature flag disables that worker. Recreate the container after configuration changes. Motion reads the camera's existing direct LAN video at two analyzed grayscale frames per second, ignores the top tenth (timestamp area), and compares successive 160×90 frames. Cry reads raw camera PCM from the local bridge, converts to 16 kHz mono float audio, and classifies 0.975-second windows. Both require two consecutive positive samples and three negatives to clear. Person state comes from existing YOLO results. No camera frames or audio samples are written to disk. The classifier's output score is not a calibrated probability of infant distress.
+Only include configured cameras; a missing alias or feature flag disables that worker. Recreate the container after configuration changes. Motion reads the camera's existing direct LAN video at two analyzed grayscale frames per second, ignores the top tenth (timestamp area), and compares successive 160×90 frames. Cry reads raw camera PCM from the local bridge, converts to 16 kHz mono float audio, and classifies 0.975-second windows. Motion requires two consecutive positive samples and three negatives to clear. Cry windows overlap by 50% (a new observation approximately every 0.488 seconds); two positives confirm activity by default and six negatives clear it. The detector evaluates the original audio and, if above the RMS noise gate, a bounded-gain version, using the higher score. Person state comes from YOLO results; the default 960-pixel inference size and lower confidence threshold improve the opportunity to detect smaller or partially visible people but may increase CPU load and false positives. No camera frames or audio samples are written to disk. The classifier's output score is not a calibrated probability of infant distress.
 
 - The default image installs the CPU LiteRT runtime and downloads the official Google MediaPipe YAMNet model at build time. The build runs a model/label/zero-input smoke check, so an unexpected model format fails the build rather than silently using the wrong class. Set `INSTALL_CRY=0` in `.env` to omit that model; enable only motion/person if necessary.
 - YAMNet: [Google Audio Classifier](https://developers.google.com/edge/mediapipe/solutions/audio/audio_classifier), [TensorFlow YAMNet](https://www.tensorflow.org/hub/tutorials/yamnet), [AudioSet ontology](https://research.google.com/audioset/). Review model and label licensing before redistributing. Class labels derive from AudioSet. LiteRT uses the official `ai-edge-litert` package.
@@ -38,6 +39,25 @@ Only include configured cameras; a missing alias or feature flag disables that w
 - Activity metadata (transitions only) is bounded to 1000 records per camera in `data/activity.sqlite3`. Current states reset to unknown on restart and expire if no recent usable sample arrives. Historical events aren't replayed as alerts.
 
 Open the dashboard at `http://127.0.0.1:8080/` and unlock with the existing token. The **Activity** section shows states, different scores (motion changed-pixel percentage vs cry/person classifier score) and transition history.
+
+## Sensitivity and troubleshooting
+
+Existing explicitly configured thresholds are respected. Edit your private `config/features.json` to adopt the settings above, without replacing your camera flags, MQTT or notification configuration. Recreate the service after editing.
+
+| Setting | Default | Adjustment |
+|---|---:|---|
+| Motion changed fraction | 0.018 | Lower detects a smaller changed area (0.005–0.5). |
+| Motion pixel delta | 14 | Lower detects smaller brightness changes (integer 5–100). |
+| Cry confidence | 0.20 | Lower accepts weaker classifier scores (0.05–0.99). |
+| Cry confirm windows | 2 | Set 1 for faster but noisier detection (integer 1–4). |
+| Cry max gain | 6 | Maximum linear amplification (1–12); 1 disables amplification. |
+| Cry minimum RMS | -65 dBFS | Lower admits quieter signals (-90 to -30); the gate excludes near-silence. |
+| Person confidence | 0.22 | Lower accepts weaker person candidates (0.05–0.9). |
+| Person image size | 960 | Larger can help small subjects, at a CPU cost (320–1280, multiple of 32). |
+
+For faster person updates, set the camera's `detection_interval` to 5 in `config/cameras.json`. The worker targets a start-to-start cadence rather than adding an additional full delay after inference. It never overlaps its own inference tasks; decoding/inference may still make the actual interval longer. Use a smaller image size or interval of 10–15 seconds if CPU load becomes excessive.
+
+The dashboard and authenticated activity API include the latest threshold, a rolling five-minute maximum score, and for cry, input RMS/peak dBFS, applied gain, noise gate and raw/boosted classifier scores. The rolling statistics are bounded in-memory metadata, not recordings, and disappear on restart. If a cry is missed, check the five-minute peak score and input RMS: weak scores despite usable input suggest a classifier limitation, whereas very low levels suggest insufficient audio signal. If audio is unavailable check `audio_ready` and bridge audio units first. Lower thresholds can increase false positives; these defaults are a starting point, not validated infant detection.
 
 ## Home Assistant
 

@@ -6,11 +6,14 @@
     }
   },
   "motion": {
-    "changed_fraction": 0.035,
-    "pixel_delta": 20
+    "changed_fraction": 0.018,
+    "pixel_delta": 14
   },
   "cry": {
-    "confidence": 0.45
+    "confidence": 0.2,
+    "confirm_windows": 2,
+    "max_gain": 6.0,
+    "min_rms_dbfs": -65
   },
   "mqtt": {
     "enabled": false,
@@ -26,7 +29,14 @@
     "enabled": false,
     "url": "https://ntfy.example.com/private-topic",
     "token_file": "ntfy-token",
-    "events": ["cry", "motion"],
+    "events": [
+      "cry",
+      "motion"
+    ],
     "cooldown_seconds": 120
+  },
+  "person": {
+    "confidence": 0.22,
+    "image_size": 960
   }
 }

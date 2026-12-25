@@ -116,7 +116,18 @@ function showActivity(states, events) {
     const box = document.createElement("div"); box.className = "activity-state";
     const title = document.createElement("h3"); title.textContent = activityNames[state.kind] || state.kind;
     const score = document.createElement("p"); score.textContent = activityScore(state);
-    box.append(title, activityBadge(state), score); $("activity-states").append(box);
+    box.append(title, activityBadge(state), score);
+    const m = state.metrics || {};
+    const details = [];
+    if (Number.isFinite(m.threshold)) details.push("Threshold: " + (m.threshold * 100).toFixed(1) + "%");
+    if (Number.isFinite(m.peak_score_5m)) details.push("5 min peak: " + (m.peak_score_5m * 100).toFixed(1) + "%");
+    if (Number.isFinite(m.audio_rms_dbfs)) details.push("Audio: " + m.audio_rms_dbfs.toFixed(1) + " dBFS RMS");
+    if (Number.isFinite(m.peak_audio_rms_dbfs_5m)) details.push("5 min peak RMS: " + m.peak_audio_rms_dbfs_5m.toFixed(1) + " dBFS");
+    if (Number.isFinite(m.gain_db)) details.push("Gain: +" + m.gain_db.toFixed(1) + " dB");
+    if (details.length) {
+      const p = document.createElement("p"); p.textContent = details.join(" · "); box.append(p);
+    }
+    $("activity-states").append(box);
   }
   $("activity-empty").hidden = events.length !== 0;
   for (const event of events) {

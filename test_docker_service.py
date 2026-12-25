@@ -1,5 +1,8 @@
 import datetime as dt
 import json
+import io
+import sys
+import types
 from pathlib import Path
 import tempfile
 import unittest
@@ -81,6 +84,37 @@ class FreshnessTests(unittest.TestCase):
         c = d.Camera("test", "192.168.1.20", Path("/nonexistent"), "hevc", 0, 8765)
         with self.assertRaises(RuntimeError):
             d.CameraRuntime(c).snapshot()
+
+
+class SensitivityTests(unittest.TestCase):
+    def test_person_inference_uses_configurable_parameters(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow omitted from transport-only image")
+        mock_module=types.ModuleType("ultralytics")
+        mock_module.YOLO=Mock()
+        mock_module.settings=Mock()
+        model=mock_module.YOLO.return_value
+        model.names={0:"person",1:"bicycle"}
+        model.predict.return_value=[Mock(boxes=None)]
+        buf=io.BytesIO()
+        Image.new("RGB",(128,72)).save(buf,format="JPEG")
+        with patch.dict(sys.modules,{"ultralytics":mock_module}):
+            detector=d.Detector("/unused.pt",.15,1280)
+            self.assertEqual(detector.infer(buf.getvalue()),{"person_count":0,"detections":[]})
+            kwargs=model.predict.call_args.kwargs
+            self.assertEqual((kwargs["conf"],kwargs["imgsz"],kwargs["classes"]),(.15,1280,[0]))
+
+    def test_cadence_accounts_for_processing_time(self):
+        runtime=d.CameraRuntime(d.Camera("test","192.168.1.20",Path("/unused"),"hevc",5,8765))
+        runtime.stop=Mock()
+        runtime.stop.wait.side_effect=[False,False,True]
+        runtime.detect=Mock()
+        with patch("docker_service.time.monotonic",side_effect=[100,103,106,114]):
+            runtime.continuous(Mock())
+        self.assertEqual([c.args[0] for c in runtime.stop.wait.call_args_list],[5,2,1])
+        self.assertEqual(runtime.detect.call_count,2)
 
 
 class HistoryTests(unittest.TestCase):

@@ -209,8 +209,12 @@ class CameraRuntime:
             self.detector_thread.start()
 
     def continuous(self, detector):
-        while not self.stop.wait(self.cfg.interval):
+        delay = self.cfg.interval
+        while not self.stop.wait(delay):
+            started = time.monotonic()
             self.detect(detector)
+            # Target start-to-start cadence, without overlapping expensive inferences.
+            delay = max(1, self.cfg.interval - (time.monotonic() - started))
 
     def status(self):
         st = {"camera_id": self.cfg.id, "connected": False, "ready": False, "audio_ready": False, "state": "unavailable"}
@@ -273,7 +277,8 @@ class CameraRuntime:
             else:
                 scores = [v["confidence"] for v in result["detections"]]
                 self.activity.update(self.cfg.id, "person", bool(result["person_count"]),
-                                     max(scores) if scores else 0.0)
+                                     max(scores) if scores else 0.0,
+                                     metrics={"threshold": detector.confidence})
         return result
 
     def recent(self, limit=20):
@@ -287,8 +292,9 @@ class CameraRuntime:
 
 
 class Detector:
-    def __init__(self, path):
+    def __init__(self, path, confidence=.22, image_size=960):
         self.path = Path(path)
+        self.confidence, self.image_size = confidence, image_size
         self.lock = threading.Lock()
         self.model = None
 
@@ -310,8 +316,8 @@ class Detector:
             if not classes:
                 raise RuntimeError("No person class")
             frame = PILImage.open(io.BytesIO(jpg)).convert("RGB")
-            result = self.model.predict(source=frame, classes=classes, conf=0.35,
-                                        imgsz=640, device="cpu", verbose=False, save=False)[0]
+            result = self.model.predict(source=frame, classes=classes, conf=self.confidence,
+                                        imgsz=self.image_size, device="cpu", verbose=False, save=False)[0]
             items = []
             if result.boxes is not None:
                 for conf, xy in zip(result.boxes.conf.cpu().tolist(), result.boxes.xyxyn.cpu().tolist()):
@@ -545,7 +551,8 @@ def main():
         while not activity_stop.wait(3):
             activity.expire()
     expiration = threading.Thread(target=expiration_loop, daemon=True)
-    detector = Detector(os.getenv("MOMCOZY_MODEL", "/opt/models/yolo11n.pt"))
+    detector = Detector(os.getenv("MOMCOZY_MODEL", "/opt/models/yolo11n.pt"),
+                        thresholds["person"], thresholds["person_image_size"])
     app = make_app(cameras, detector, token, port, hosts, activity)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
