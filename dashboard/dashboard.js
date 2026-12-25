@@ -3,6 +3,8 @@ const $ = id => document.getElementById(id);
 let token = "", session = 0, selection = 0, selected = "", cameras = [];
 let statusTimer = null, imageTimer = null, photoURL = "", statusBusy = false, imageBusy = false, detectBusy = false;
 let controller = null;
+let regionDraft = null, regionSaved = null, regionReady = false, regionBusy = false, dragStart = null;
+const regionFields = ["region-left", "region-top", "region-right", "region-bottom"];
 
 function text(id, value) { $(id).textContent = value; }
 function pill(id, label, kind) { $(id).className = "pill " + kind; text(id, label); }
@@ -18,6 +20,7 @@ function clearPhoto() {
   $("preview-placeholder").hidden = false;
   text("snapshot-time", "Request a fresh image from the camera.");
   text("snapshot-error", "");
+  drawRegion();
 }
 function lock(message = "") {
   session++; selection++;
@@ -31,12 +34,14 @@ function lock(message = "") {
   $("workspace").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("token").value = ""; text("login-error", message);
   $("camera-list").replaceChildren(); $("history").replaceChildren(); clearActivity();
-  clearPhoto(); pill("connection", "Locked", "neutral");
+  clearPhoto(); resetRegion(); pill("connection", "Locked", "neutral");
   $("token").focus();
 }
-async function api(path, method = "GET", image = false) {
+async function api(path, method = "GET", image = false, body = undefined) {
   const key = token, activeSession = session, signal = controller.signal;
-  const response = await fetch(path, {method, headers:{Authorization:"Bearer " + key}, cache:"no-store", credentials:"omit", signal});
+  const headers = {Authorization:"Bearer " + key};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body), cache:"no-store", credentials:"omit", signal});
   if (activeSession !== session) throw new Error("Session ended");
   if (response.status === 401) {
     lock("Invalid or expired token.");
@@ -77,6 +82,12 @@ function showHistory(items) {
   const newest = items[0];
   text("people", newest?.error ? "Unavailable" : Number.isInteger(newest?.person_count) ? newest.person_count : "—");
   text("last-detection", newest ? time(newest.timestamp) : "No result yet");
+  const details = [];
+  if (newest?.model) details.push(newest.model);
+  if (Number.isFinite(newest?.inference_ms)) details.push(Math.round(newest.inference_ms) + " ms inference");
+  if (Array.isArray(newest?.passes)) details.push(newest.passes.map(p => p.replaceAll("_"," ")).join(" + "));
+  if (newest?.recent_tracks?.length) details.push(newest.recent_tracks.length + " recently seen at last analysis, not detected in that frame");
+  text("detector-details", details.join(" · "));
   for (const item of items) {
     const tr = document.createElement("tr"), stamp = document.createElement("td");
     stamp.textContent = time(item.timestamp);
@@ -165,7 +176,7 @@ function choose(id) {
   $("auto").checked = false;
   clearTimeout(imageTimer); clearPhoto(); showHistory([]); clearActivity();
   text("detect-error","");
-  showStatus(); history(); activityHistory();
+  resetRegion(); showStatus(); history(); activityHistory(); loadRegion();
 }
 async function refreshStatus() {
   if (!token || statusBusy) return;
@@ -202,6 +213,7 @@ async function capture() {
     if (current !== session || camera !== selection) return;
     if (photoURL) URL.revokeObjectURL(photoURL);
     photoURL = URL.createObjectURL(blob);
+    $("photo").onload = drawRegion;
     $("photo").src = photoURL; $("photo").hidden = false;
     $("preview-placeholder").hidden = true;
     text("snapshot-time", "Received " + time(new Date().toISOString()));
@@ -232,6 +244,97 @@ async function detect() {
     if (current === session) { detectBusy = false; $("detect").disabled = false; }
   }
 }
+function resetRegion() {
+  regionDraft = regionSaved = null; regionReady = regionBusy = false; dragStart = null;
+  $("region-editor").open = false;
+  $("region-save").disabled = $("region-clear").disabled = true;
+  setRegionFields([0,0,1,1]); text("region-status", "Loading region…"); drawRegion();
+}
+function setRegionFields(rect) {
+  regionFields.forEach((id,i) => $(id).value = (rect[i]*100).toFixed(1));
+}
+function drawRegion() {
+  const canvas = $("region-preview"), img = $("photo");
+  const ctx = canvas.getContext("2d");
+  const ready = !img.hidden && img.complete && img.naturalWidth > 0;
+  canvas.width = ready ? img.naturalWidth : 640; canvas.height = ready ? img.naturalHeight : 360;
+  ctx.fillStyle = "#070a10"; ctx.fillRect(0,0,canvas.width,canvas.height);
+  if (ready) ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  else {ctx.fillStyle="#9daabd";ctx.font="18px system-ui";ctx.textAlign="center";ctx.fillText("Refresh snapshot to select a region",320,180);}
+  if (regionDraft) {
+    const [x1,y1,x2,y2] = regionDraft;
+    const x=x1*canvas.width, y=y1*canvas.height, w=(x2-x1)*canvas.width, h=(y2-y1)*canvas.height;
+    ctx.fillStyle="rgba(139,223,190,0.18)";ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle="#8bdfbe";ctx.lineWidth=Math.max(2,canvas.width/320);ctx.strokeRect(x,y,w,h);
+  }
+}
+function regionMessage() {
+  text("region-status", regionSaved ? "Saved crib region. Full-frame analysis plus crop is enabled." : "Full-frame analysis only.");
+}
+async function loadRegion() {
+  if (!selected || !token) return;
+  const current=session, camera=selection, id=selected;
+  try {
+    const result=await api(endpoint("region",id));
+    if (current!==session || camera!==selection) return;
+    regionSaved=result.region;regionDraft=regionSaved;regionReady=true;
+    setRegionFields(regionDraft || [0,0,1,1]);
+    $("region-save").disabled=$("region-clear").disabled=false;
+    regionMessage();drawRegion();
+  } catch {
+    if (current===session && camera===selection) text("region-status","Region unavailable.");
+  }
+}
+const validRegion = r => r.every(n=>Number.isFinite(n)&&n>=0&&n<=1) && r[2]-r[0]>=.079999 && r[3]-r[1]>=.079999;
+function fieldsRegion() {
+  return regionFields.map(id=>$(id).value==="" ? NaN : Number($(id).value)/100);
+}
+regionFields.forEach(id=>$(id).addEventListener("input",()=>{
+  const r=fieldsRegion();
+  if (validRegion(r)) {regionDraft=r;text("region-status","Unsaved region");drawRegion();}
+}));
+function regionPoint(event) {
+  const b=$("region-preview").getBoundingClientRect();
+  return [Math.max(0,Math.min(1,(event.clientX-b.left)/b.width)),Math.max(0,Math.min(1,(event.clientY-b.top)/b.height))];
+}
+$("region-preview").addEventListener("pointerdown",event=>{
+  if (!regionReady||regionBusy||$("photo").hidden) return;
+  dragStart=regionPoint(event);$("region-preview").setPointerCapture(event.pointerId);
+});
+$("region-preview").addEventListener("pointermove",event=>{
+  if (!dragStart) return;
+  const [x,y]=regionPoint(event);
+  regionDraft=[Math.min(x,dragStart[0]),Math.min(y,dragStart[1]),Math.max(x,dragStart[0]),Math.max(y,dragStart[1])];
+  setRegionFields(regionDraft);drawRegion();
+});
+function finishRegion(event) {
+  if (!dragStart) return;
+  dragStart=null;
+  if (!regionDraft || !validRegion(regionDraft)) {regionDraft=regionSaved;setRegionFields(regionDraft||[0,0,1,1]);}
+  else text("region-status","Unsaved region");
+  drawRegion();
+}
+$("region-preview").addEventListener("pointerup",finishRegion);
+$("region-preview").addEventListener("pointercancel",finishRegion);
+$("region-editor").addEventListener("toggle",drawRegion);
+async function saveRegion(value) {
+  if (!selected||!token||!regionReady||regionBusy) return;
+  if (value!==null&&!validRegion(value)) {text("region-status","Choose a valid region at least 8% wide and tall.");return;}
+  const current=session,camera=selection,id=selected;
+  regionBusy=true;$("region-save").disabled=$("region-clear").disabled=true;
+  try {
+    const result=await api(endpoint("region",id),"PUT",false,{region:value});
+    if (current!==session||camera!==selection) return;
+    regionSaved=result.region;regionDraft=regionSaved;
+    setRegionFields(regionDraft||[0,0,1,1]);regionMessage();drawRegion();
+  } catch {
+    if (current===session&&camera===selection) text("region-status","Could not save region.");
+  } finally {
+    if (current===session&&camera===selection){regionBusy=false;$("region-save").disabled=$("region-clear").disabled=false;}
+  }
+}
+$("region-form").addEventListener("submit",e=>{e.preventDefault();saveRegion(fieldsRegion());});
+$("region-clear").addEventListener("click",()=>saveRegion(null));
 $("login-form").addEventListener("submit", async e => {
   e.preventDefault();
   token = $("token").value.trim(); $("token").value = "";

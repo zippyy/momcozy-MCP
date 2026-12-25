@@ -16,7 +16,7 @@ services:
       MOMCOZY_BIND: "${MOMCOZY_BIND:-127.0.0.1}"
       MOMCOZY_PORT: "${MOMCOZY_PORT:-8080}"
       MOMCOZY_ALLOWED_HOSTS: "${MOMCOZY_ALLOWED_HOSTS:-}"
-      MOMCOZY_MODEL: "${MOMCOZY_MODEL:-/opt/models/yolo11n.pt}"
+      MOMCOZY_MODEL: "${MOMCOZY_MODEL:-/opt/models/yolo26m.onnx}"
     volumes:
       - ./config:/config:ro
       - ./data:/data

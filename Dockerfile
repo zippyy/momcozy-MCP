@@ -18,18 +18,16 @@ ARG INSTALL_AI=1
 ARG INSTALL_CRY=1
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
     HOME=/data YOLO_CONFIG_DIR=/data/ultralytics \
-    MOMCOZY_MODEL=/opt/models/yolo11n.pt OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
+    MOMCOZY_MODEL=/opt/models/yolo26m.onnx OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg libgl1 libglib2.0-0 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --chmod=0644 requirements.txt requirements-ai.txt ./
+COPY --chmod=0644 requirements.txt requirements-ai.txt prepare_person_models.py ./
 RUN pip install -r requirements.txt && \
     if [ "$INSTALL_AI" = "1" ]; then \
       pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision && \
       pip install -r requirements-ai.txt && \
-      mkdir -p /opt/models && cd /opt/models && \
-      YOLO_CONFIG_DIR=/tmp/yolo-build python -c 'from ultralytics import YOLO, settings; settings.update({"sync": False}); YOLO("yolo11n.pt")' && \
-      test -s /opt/models/yolo11n.pt && chmod 0755 /opt/models && chmod 0644 /opt/models/yolo11n.pt; \
+      YOLO_CONFIG_DIR=/tmp/yolo-build python /app/prepare_person_models.py; \
     fi
 COPY --from=bridge --chmod=0755 /out/bm04-lan /usr/local/bin/bm04-lan
 # A host checkout may have umask 077. Normalize only public image code,
@@ -40,14 +38,14 @@ RUN pip install -r requirements-events.txt && \
       pip install -r requirements-cry.txt && python camera_events.py; \
     fi && \
     if [ "$INSTALL_AI" = "1" ]; then YOLO_CONFIG_DIR=/tmp/yolo-build python -c "import torch, cv2, ultralytics"; fi
-COPY --chmod=0644 docker_service.py test_docker_service.py test_camera_events.py ./
+COPY --chmod=0644 docker_service.py person_detection.py test_docker_service.py test_camera_events.py test_person_detection.py benchmark_person.py ./
 RUN mkdir -p /app/dashboard && chmod 0755 /app/dashboard
 COPY --chmod=0644 dashboard/index.html dashboard/dashboard.css dashboard/dashboard.js /app/dashboard/
 RUN mkdir -p /config /data && chmod 755 /app /data
 USER 1000:1000
 RUN test -r /app/docker_service.py && test -x /usr/local/bin/bm04-lan && \
-    python -m unittest -v test_docker_service test_camera_events && \
-    if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.pt; fi && \
+    python -m unittest -v test_docker_service test_camera_events test_person_detection && \
+    if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.onnx && test -r /opt/models/yolo26s.onnx && test -r /opt/models/yolo26m.onnx; fi && \
     if [ "$INSTALL_CRY" = "1" ]; then test -r /opt/models/yamnet.tflite; fi
 EXPOSE 8080
 ENTRYPOINT ["python", "/app/docker_service.py"]

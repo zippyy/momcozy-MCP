@@ -21,3 +21,8 @@
 !requirements-events.txt
 !requirements-cry.txt
 !test_camera_events.py
+
+!person_detection.py
+!prepare_person_models.py
+!test_person_detection.py
+!benchmark_person.py

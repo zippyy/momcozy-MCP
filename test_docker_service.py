@@ -34,7 +34,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIn("--credentials", d.CameraRuntime(c).command())
 
     def test_reject_public_duplicate_and_paths(self):
-        for changes in ({"ip": "8.8.8.8"}, {"credentials": "../test.json"}, {"detection_interval": 1}):
+        for changes in ({"ip": "8.8.8.8"}, {"credentials": "../test.json"}, {"detection_interval": -1}):
             self.write("cameras.json", {"cameras": [self.camera | changes]})
             with self.assertRaises(ValueError):
                 d.read_config(self.root)
@@ -142,8 +142,9 @@ class SensitivityTests(unittest.TestCase):
         buf=io.BytesIO()
         Image.new("RGB",(128,72)).save(buf,format="JPEG")
         with patch.dict(sys.modules,{"ultralytics":mock_module}):
-            detector=d.Detector("/unused.pt",.15,1280)
-            self.assertEqual(detector.infer(buf.getvalue()),{"person_count":0,"detections":[]})
+            detector=d.Detector("/unused.pt",.15,1280,low_light=False)
+            result=detector.infer(buf.getvalue())
+            self.assertEqual((result["person_count"],result["detections"]),(0,[]))
             kwargs=model.predict.call_args.kwargs
             self.assertEqual((kwargs["conf"],kwargs["imgsz"],kwargs["classes"]),(.15,1280,[0]))
 

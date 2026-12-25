@@ -6,7 +6,6 @@ import collections
 import dataclasses
 import datetime as dt
 import hmac
-import io
 import ipaddress
 import json
 import logging
@@ -27,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response
 import uvicorn
 import camera_events as ce
+from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
 
 LOG = logging.getLogger("momcozy")
 CONFIG = Path("/config")
@@ -82,8 +82,8 @@ def read_config(root=CONFIG):
             raise ValueError("Duplicate camera credentials")
         codec = c.get("codec", "hevc")
         interval = c.get("detection_interval", 0)
-        if codec not in ("hevc", "h264") or type(interval) is not int or not (interval == 0 or 5 <= interval <= 3600):
-            raise ValueError("Invalid codec or detection interval (0 or 5–3600 seconds)")
+        if codec not in ("hevc", "h264") or type(interval) is not int or not (interval == 0 or 1 <= interval <= 3600):
+            raise ValueError("Invalid codec or detection interval (0 or 1–3600 seconds)")
         bridge_port = c.get("bridge_port", 8765 + i)
         if type(bridge_port) is not int or not 1024 <= bridge_port <= 65535 or bridge_port in ports:
             raise ValueError("Bridge ports must be unique integers between 1024 and 65535")
@@ -170,7 +170,7 @@ class History:
 
 
 class CameraRuntime:
-    def __init__(self, cfg, database=None, activity=None):
+    def __init__(self, cfg, database=None, activity=None, regions=None):
         self.activity = activity
         self.database = database
         self.cfg = cfg
@@ -178,6 +178,10 @@ class CameraRuntime:
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.frame_lock = threading.Lock()
+        self.detect_lock = threading.Lock()
+        self.regions = regions
+        self.tracks = RecentTracks()
+        self.frame_cache = FrameCache(self)
         self.history = collections.deque(maxlen=500)
         self.proc = None
         self.thread = None
@@ -211,6 +215,7 @@ class CameraRuntime:
                             self.proc.kill()
                             self.proc.wait()
                     self.proc = None
+                    self.frame_cache.clear()
             if not self.stop.is_set():
                 delay = 2 if time.monotonic() - started > 60 else min(delay * 2, 60)
                 LOG.warning("Bridge exited for %s; retry in %ds", self.cfg.id, delay)
@@ -219,6 +224,8 @@ class CameraRuntime:
     def start(self, detector):
         self.thread = threading.Thread(target=self.supervise, daemon=True)
         self.thread.start()
+        if self.cfg.interval and detector.available():
+            self.frame_cache.thread.start()
         if self.cfg.interval:
             self.detector_thread = threading.Thread(target=self.continuous, args=(detector,), daemon=True)
             self.detector_thread.start()
@@ -253,6 +260,9 @@ class CameraRuntime:
             st = self.status()
             if not st["ready"]:
                 raise RuntimeError("Camera has no fresh keyframe")
+            cached = self.frame_cache.latest()
+            if cached is not None:
+                return cached
             fps = st.get("fps", 25)
             if type(fps) is not int or not 1 <= fps <= 120:
                 fps = 25
@@ -272,11 +282,24 @@ class CameraRuntime:
             return out
 
     def detect(self, detector):
+        with self.detect_lock:
+            return self._detect(detector)
+
+    def _detect(self, detector):
         result = {"camera_id": self.cfg.id, "timestamp": now(), "warning": WARNING}
         try:
             if not detector.available():
                 raise RuntimeError("Local person model not installed")
-            result.update(detector.infer(self.snapshot()))
+            region = self.regions.get(self.cfg.id) if self.regions is not None else None
+            jpg = self.snapshot()
+            captured = time.monotonic()
+            inference = detector.infer(jpg, region)
+            del jpg
+            if time.monotonic() - captured > 30 or not self.status()["ready"]:
+                raise RuntimeError("Detection result is no longer fresh")
+            result.update(inference)
+            result["recent_tracks"] = self.tracks.observe(result["detections"])
+            result["region"] = region
         except Exception:
             result["error"] = "Local detector unavailable or no decodable fresh frame"
         with self.lock:
@@ -306,41 +329,6 @@ class CameraRuntime:
             return list(self.history)[-limit:][::-1]
 
 
-class Detector:
-    def __init__(self, path, confidence=.22, image_size=960):
-        self.path = Path(path)
-        self.confidence, self.image_size = confidence, image_size
-        self.lock = threading.Lock()
-        self.model = None
-
-    def available(self):
-        return self.path.suffix == ".pt" and self.path.is_file()
-
-    def infer(self, jpg):
-        from PIL import Image as PILImage
-        from ultralytics import YOLO, settings
-
-        with self.lock:
-            if self.model is None:
-                settings.update({"sync": False})
-                self.model = YOLO(str(self.path))
-            names = self.model.names
-            if isinstance(names, list):
-                names = dict(enumerate(names))
-            classes = [int(k) for k, v in names.items() if str(v).lower() == "person"]
-            if not classes:
-                raise RuntimeError("No person class")
-            frame = PILImage.open(io.BytesIO(jpg)).convert("RGB")
-            result = self.model.predict(source=frame, classes=classes, conf=self.confidence,
-                                        imgsz=self.image_size, device="cpu", verbose=False, save=False)[0]
-            items = []
-            if result.boxes is not None:
-                for conf, xy in zip(result.boxes.conf.cpu().tolist(), result.boxes.xyxyn.cpu().tolist()):
-                    items.append({"confidence": round(float(conf), 3),
-                                  "box_normalized": [round(float(v), 4) for v in xy]})
-            return {"person_count": len(items), "detections": items}
-
-
 DASHBOARD = Path(__file__).resolve().parent / "dashboard"
 DASHBOARD_HEADERS = {
     "Cache-Control": "no-store",
@@ -357,12 +345,13 @@ DASHBOARD_FILES = {
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None):
         self.inner = inner
         self.token = token
         self.cameras = cameras
         self.detector = detector
         self.activity = activity
+        self.regions = regions
         self.allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{port}", f"localhost:{port}"}
         self.allowed_hosts.update(host.lower() for host in allowed_hosts)
 
@@ -390,15 +379,43 @@ class BearerApp:
         scheme, _, value = values[0].partition(b" ")
         return scheme.lower() == b"bearer" and hmac.compare_digest(value, self.token)
 
-    async def dashboard_api(self, path, method):
+    async def dashboard_api(self, path, method, receive):
         if path == "/api/cameras" and method == "GET":
             statuses = await run_in_threadpool(lambda: [c.status() for c in self.cameras.values()])
             return JSONResponse(statuses, headers=DASHBOARD_HEADERS)
-        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events)", path)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events|region)", path)
         if not match or match[1] not in self.cameras:
             return JSONResponse({"error": "Unknown camera or endpoint"}, status_code=404, headers=DASHBOARD_HEADERS)
         camera = self.cameras[match[1]]
         action = match[2]
+        if action == "region":
+            if self.regions is None:
+                return JSONResponse({"error": "Region editing unavailable"}, status_code=503, headers=DASHBOARD_HEADERS)
+            if method == "GET":
+                return JSONResponse({"region": self.regions.get(match[1])}, headers=DASHBOARD_HEADERS)
+            if method != "PUT":
+                return JSONResponse({"error": "Method not allowed"}, status_code=405, headers=DASHBOARD_HEADERS)
+            try:
+                body = bytearray()
+                while True:
+                    message = await receive()
+                    if message["type"] != "http.request":
+                        raise ValueError("Request interrupted")
+                    body.extend(message.get("body", b""))
+                    if len(body) > 1024:
+                        return JSONResponse({"error": "Request too large"}, status_code=413, headers=DASHBOARD_HEADERS)
+                    if not message.get("more_body"):
+                        break
+                raw = json.loads(body)
+                if not isinstance(raw, dict) or set(raw) != {"region"}:
+                    raise ValueError("Invalid payload")
+                value = validate_region(raw["region"])
+                value = await run_in_threadpool(self.regions.put, match[1], value)
+                return JSONResponse({"region":value}, headers=DASHBOARD_HEADERS)
+            except (ValueError, UnicodeError):
+                return JSONResponse({"error":"Invalid region (minimum 8% per dimension)"}, status_code=400, headers=DASHBOARD_HEADERS)
+            except OSError:
+                return JSONResponse({"error":"Unable to save region"}, status_code=503, headers=DASHBOARD_HEADERS)
         if method != ("POST" if action == "detect" else "GET"):
             return JSONResponse({"error": "Method not allowed"}, status_code=405, headers=DASHBOARD_HEADERS)
         try:
@@ -440,14 +457,14 @@ class BearerApp:
             return await JSONResponse({"error": "Unauthorized"}, status_code=401,
                                       headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})(scope, receive, send)
         if path.startswith("/api/"):
-            response = await self.dashboard_api(path, method)
+            response = await self.dashboard_api(path, method, receive)
             return await response(scope, receive, send)
         if path == "/healthz" and method == "GET":
             return await JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts, activity=None):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -501,7 +518,7 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None):
             raise ValueError("limit must be 1–1000")
         return activity.recent(camera_id, limit) if activity is not None else []
 
-    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity)
+    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions)
 
 
 def main():
@@ -560,7 +577,11 @@ def main():
     except Exception:
         raise SystemExit("Cannot initialize activity or optional integrations; check config and dependencies") from None
     activity = ce.Activity(configs, flags, event_db, mqtt, push)
-    cameras = {c.id: CameraRuntime(c, database, activity) for c in configs}
+    try:
+        regions = Regions("/data/person-regions.json", [c.id for c in configs])
+    except (OSError, ValueError):
+        raise SystemExit("Cannot read saved person regions; check /data/person-regions.json") from None
+    cameras = {c.id: CameraRuntime(c, database, activity, regions) for c in configs}
     workers = [ce.ActivityWorker(camera, kind, activity, thresholds)
                for camera in cameras.values() for kind in ("motion", "cry")
                if flags[camera.cfg.id][kind]]
@@ -569,9 +590,9 @@ def main():
         while not activity_stop.wait(3):
             activity.expire()
     expiration = threading.Thread(target=expiration_loop, daemon=True)
-    detector = Detector(os.getenv("MOMCOZY_MODEL", "/opt/models/yolo11n.pt"),
-                        thresholds["person"], thresholds["person_image_size"])
-    app = make_app(cameras, detector, token, port, hosts, activity)
+    detector = Detector(os.getenv("MOMCOZY_MODEL", DEFAULT_MODEL),
+                        thresholds["person"], thresholds["person_image_size"], thresholds["person_low_light"])
+    app = make_app(cameras, detector, token, port, hosts, activity, regions)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:
@@ -593,6 +614,8 @@ def main():
         for camera in cameras.values():
             if camera.thread is not None:
                 camera.thread.join(timeout=8)
+            if camera.frame_cache.thread.is_alive():
+                camera.frame_cache.thread.join(timeout=6)
         if mqtt: mqtt.stop()
         if push and push.thread.is_alive(): push.stop()
     return 0

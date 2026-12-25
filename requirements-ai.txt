@@ -1,2 +1,4 @@
-# Optional local person detection; the core bridge does not need this.
-ultralytics
+# Local person detection and portable CPU export
+ultralytics>=8.4,<9
+onnx>=1.17,<2
+onnxruntime>=1.20,<2

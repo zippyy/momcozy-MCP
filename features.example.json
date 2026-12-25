@@ -37,6 +37,7 @@
   },
   "person": {
     "confidence": 0.22,
-    "image_size": 960
+    "image_size": 960,
+    "low_light": true
   }
 }

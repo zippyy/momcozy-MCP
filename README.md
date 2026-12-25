@@ -62,7 +62,7 @@ Edit `config/cameras.json` to replace `CAMERA_PRIVATE_IP` with the camera's actu
 }
 ```
 
-`detection_interval` is seconds (5–3600); use 0 for on-demand only. Start with one camera; validate playback before enabling additional cameras or continuous inference. For a faster transport-only build, set `INSTALL_AI=0` and `INSTALL_CRY=0` in `.env` and set detection intervals to 0. The full default build includes local model weights and CPU dependencies.
+`detection_interval` is seconds (1–3600); use 0 for on-demand only. Start with one camera; validate playback before enabling additional cameras or continuous inference. For a faster transport-only build, set `INSTALL_AI=0` and `INSTALL_CRY=0` in `.env` and set detection intervals to 0. The full default build exports YOLO11 Nano, YOLO26 Small and YOLO26 Medium to ONNX at build time. YOLO26 Medium is the default. See [person detection quality and benchmarking](docs/person-detection.md) for model selection, crib regions and CPU tuning.
 
 ```sh
 docker compose build
@@ -150,7 +150,7 @@ See [setup and integration guide](docs/integrations.md). The optional local acti
 
 ## Local AI
 
-The default build downloads the official YOLO11n weights once into the image. Use only trusted model files; a custom `.pt` model requires an additional read-only volume and `MOMCOZY_MODEL` pointing at its container path. Inference runs on CPU with telemetry sync disabled. Camera frames are decoded on demand in memory. Continuous detection stores metadata only in `data/detections.sqlite3`; back up or delete that private file when appropriate. No detections and detector unavailable are distinct states. The generic model has not been validated on infants or infrared scenes.
+The default build prepares YOLO26 Medium, YOLO26 Small and the original YOLO11 Nano as CPU ONNX models. Select a trusted bundled or private local `.onnx` / `.pt` model with `MOMCOZY_MODEL`. Inference runs on CPU with telemetry sync disabled. Automatic person detection uses a continuously decoded latest-frame cache in memory; on-demand snapshots retain the one-shot fallback. Continuous detection stores metadata only in `data/detections.sqlite3`; back up or delete that private file when appropriate. No detections and detector unavailable are distinct states. The generic models have not been validated on infants or infrared scenes.
 
 ## Development / research
 

@@ -19,7 +19,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Build and run embedded Go and Python tests
@@ -28,4 +28,4 @@ jobs:
         run: |
           docker run --rm --entrypoint ffmpeg momcozy-mcp:ci -version
           docker run --rm --entrypoint /usr/local/bin/bm04-lan momcozy-mcp:ci --help
-          docker run --rm --entrypoint python momcozy-mcp:ci -c 'from pathlib import Path; import torch; assert not torch.cuda.is_available(); assert Path("/opt/models/yolo11n.pt").is_file()'
+          docker run --rm --entrypoint python momcozy-mcp:ci -c 'from pathlib import Path; import torch; assert not torch.cuda.is_available(); assert all(Path("/opt/models/"+name+".onnx").is_file() for name in ("yolo11n","yolo26s","yolo26m"))'

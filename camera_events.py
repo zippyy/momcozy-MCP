@@ -64,6 +64,8 @@ def settings(raw, camera_ids, read_secret):
     person = raw.get("person", {})
     if not all(isinstance(v, dict) for v in (motion, cry, person)):
         raise ValueError("Invalid feature thresholds")
+    if type(person.get("low_light", True)) is not bool:
+        raise ValueError("person.low_light must be boolean")
     thresholds = {
         "motion": bounded_number(motion.get("changed_fraction", .018), .005, .5),
         "pixel_delta": bounded_int(motion.get("pixel_delta", 14), 5, 100),
@@ -72,6 +74,7 @@ def settings(raw, camera_ids, read_secret):
         "cry_max_gain": bounded_number(cry.get("max_gain", 6.0), 1, 12),
         "cry_min_rms_dbfs": bounded_number(cry.get("min_rms_dbfs", -65), -90, -30),
         "person": bounded_number(person.get("confidence", .22), .05, .9),
+        "person_low_light": person.get("low_light", True),
         "person_image_size": bounded_int(person.get("image_size", 960), 320, 1280),
     }
     if thresholds["person_image_size"] % 32:

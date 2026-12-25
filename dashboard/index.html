@@ -50,6 +50,21 @@
           </div>
           <div class="card-footer"><label class="check"><input type="checkbox" id="auto"> Refresh every 15 seconds</label><span class="small muted">Snapshot preview, not continuous video</span></div>
           <p id="snapshot-error" class="error" role="status"></p>
+          <details id="region-editor" class="region-editor">
+            <summary>Crib detection region</summary>
+            <p class="small muted">Refresh the snapshot, then draw a rectangle around the crib or enter the edges as percentages. Full-room detection stays enabled. Update this region if the camera moves.</p>
+            <canvas id="region-preview" width="640" height="360" aria-label="Crib region preview"></canvas>
+            <form id="region-form">
+              <div class="region-fields">
+                <label>Left (%)<input id="region-left" type="number" min="0" max="92" step="0.1" value="0" required></label>
+                <label>Top (%)<input id="region-top" type="number" min="0" max="92" step="0.1" value="0" required></label>
+                <label>Right (%)<input id="region-right" type="number" min="8" max="100" step="0.1" value="100" required></label>
+                <label>Bottom (%)<input id="region-bottom" type="number" min="8" max="100" step="0.1" value="100" required></label>
+              </div>
+              <div class="region-actions"><button type="submit" class="primary" id="region-save">Save region</button><button type="button" id="region-clear" class="quiet">Remove region</button></div>
+            </form>
+            <p class="small muted" id="region-status" role="status">Not configured</p>
+          </details>
         </section>
         <section class="card events" aria-labelledby="activity-title">
           <div class="card-header"><div><h2 id="activity-title">Activity</h2><p class="small muted">Local motion, person, and cry-like audio classification</p></div></div>
@@ -60,6 +75,7 @@
         </section>
         <section class="card events" aria-labelledby="events-title">
           <div class="card-header"><div><h2 id="events-title">Person detections</h2><p class="small muted">Recent local inference results</p></div><button id="detect" class="quiet">Detect now</button></div>
+          <p id="detector-details" class="detector-details muted small"></p>
           <p id="detect-error" class="error" role="status"></p>
           <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Confidence</th></tr></thead><tbody id="history"></tbody></table></div>
           <p id="empty-history" class="muted empty">No detection history yet.</p>
