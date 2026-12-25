@@ -116,6 +116,7 @@ func TestBM04JoinRejectsUnrelatedRecords(t *testing.T) {
         func(p []byte) { p[50] = 0x81 },
     } {
         p := bm04TestFragment()
+        mutate(p)
         data, ready := j.push(p, 1328)
         if !ready || !bytes.Equal(data,p) || j.pending != nil { t.Fatal("unrelated record modified") }
     }
