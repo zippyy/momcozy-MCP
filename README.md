@@ -81,7 +81,7 @@ From the Linux Docker host (not an external device):
 curl -fsS http://127.0.0.1:8765/status | python3 -m json.tool
 ```
 
-If Python is not on the host, omit the pipe. Each configured camera gets a loopback port, starting at 8765. Check `connected`, increasing `video_units` and `keyframes`. These endpoints bind only to loopback and are not authenticated, so keep the host trusted. To test decoding without displaying or saving footage:
+If Python is not on the host, omit the pipe. Each configured camera gets a loopback port, starting at 8765. If a real listener occupies a default port, set a unique integer `bridge_port` (for example, 18765) on that camera in `config/cameras.json`, distinct from the MCP port, and recreate the container. Use that new port for direct stream tests; the dashboard, MCP and integrations follow the camera's configured port automatically. Restart preflight permits reuse after closed streaming connections but rejects live conflicting listeners. Check `connected`, increasing `video_units` and `keyframes`. These endpoints bind only to loopback and are not authenticated, so keep the host trusted. To test decoding without displaying or saving footage:
 
 ```sh
 docker compose exec -T momcozy ffmpeg -nostdin -hide_banner -loglevel error \

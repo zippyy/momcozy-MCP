@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sqlite3
 import threading
@@ -65,7 +66,7 @@ def read_config(root=CONFIG):
     if not isinstance(cs, list) or not 1 <= len(cs) <= 8:
         raise ValueError("Configure between one and eight cameras")
     cameras = []
-    seen, addresses, devices = set(), set(), set()
+    seen, addresses, devices, ports = set(), set(), set(), set()
     for i, c in enumerate(cs):
         name = c["id"]
         addr = ipaddress.IPv4Address(c["ip"])
@@ -83,11 +84,25 @@ def read_config(root=CONFIG):
         interval = c.get("detection_interval", 0)
         if codec not in ("hevc", "h264") or type(interval) is not int or not (interval == 0 or 5 <= interval <= 3600):
             raise ValueError("Invalid codec or detection interval (0 or 5–3600 seconds)")
+        bridge_port = c.get("bridge_port", 8765 + i)
+        if type(bridge_port) is not int or not 1024 <= bridge_port <= 65535 or bridge_port in ports:
+            raise ValueError("Bridge ports must be unique integers between 1024 and 65535")
         seen.add(name)
         addresses.add(addr)
         devices.add(keys["device_id"])
-        cameras.append(Camera(name, str(addr), path, codec, interval, 8765 + i))
+        ports.add(bridge_port)
+        cameras.append(Camera(name, str(addr), path, codec, interval, bridge_port))
     return cameras
+
+
+def check_bridge_port(port):
+    """Match Go's TCP listener reuse behavior while rejecting a live listener."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        # Go net.Listen uses SO_REUSEADDR on Linux. Without it, recently closed
+        # HTTP streaming connections can block our preflight during TIME_WAIT.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(1)
 
 
 def read_token(root=CONFIG):
@@ -522,14 +537,17 @@ def main():
         raise SystemExit("For remote MCP access configure exact MOMCOZY_ALLOWED_HOSTS and protect with TLS")
     if any(not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", v) for v in hosts):
         raise SystemExit("Allowed hosts must be literal hostnames or IPv4 addresses with optional port")
-    # Fail before starting cameras if any reserved bridge port is already occupied.
-    import socket
+    # Fail before starting cameras if any configured bridge port is occupied.
+    if any(c.port == port for c in configs):
+        raise SystemExit("MCP port must differ from every configured bridge_port")
     for c in configs:
         try:
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", c.port))
-        except OSError:
-            raise SystemExit(f"Local bridge port {c.port} already in use; stop the old bridge") from None
+            check_bridge_port(c.port)
+        except OSError as exc:
+            raise SystemExit(
+                f"Cannot listen on bridge port {c.port} for {c.id}: {exc.strerror} "
+                "(stop conflicting listener or set a unique bridge_port in cameras.json)"
+            ) from None
     os.umask(0o077)
     try:
         database = History("/data/detections.sqlite3")

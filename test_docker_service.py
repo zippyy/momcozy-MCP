@@ -2,6 +2,7 @@ import datetime as dt
 import json
 import io
 import sys
+import socket
 import types
 from pathlib import Path
 import tempfile
@@ -41,6 +42,21 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.read_config(self.root)
 
+    def test_custom_bridge_port(self):
+        self.write("cameras.json", {"cameras":[self.camera | {"bridge_port":18765}]})
+        c,=d.read_config(self.root)
+        self.assertEqual(c.port,18765)
+        self.assertEqual(d.CameraRuntime(c).base,"http://127.0.0.1:18765")
+        for invalid in (0, 65536, "18765", True):
+            self.write("cameras.json", {"cameras":[self.camera | {"bridge_port":invalid}]})
+            with self.assertRaises(ValueError):
+                d.read_config(self.root)
+        self.write("second.json", {"device_id":"second","local_key":"0"*16,"p2p_password":"test","uid":"test"})
+        self.write("cameras.json", {"cameras":[self.camera | {"bridge_port":18765},
+                      self.camera | {"id":"other","ip":"192.168.1.21","credentials":"second.json","bridge_port":18765}]})
+        with self.assertRaises(ValueError):
+            d.read_config(self.root)
+
     def test_reject_insecure_mode(self):
         (self.root / "test.json").chmod(0o644)
         with self.assertRaises(ValueError):
@@ -54,6 +70,31 @@ class ConfigTests(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(ValueError):
             d.read_token(self.root)
+
+
+class PortTests(unittest.TestCase):
+    def test_recently_closed_connection_does_not_block_restart(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            listener.bind(("127.0.0.1",0))
+            port=listener.getsockname()[1]
+            listener.listen()
+            with socket.create_connection(("127.0.0.1",port),timeout=2) as client:
+                server,_=listener.accept()
+                with server:
+                    server.shutdown(socket.SHUT_WR)
+                    self.assertEqual(client.recv(1),b"")
+                    client.shutdown(socket.SHUT_WR)
+                    self.assertEqual(server.recv(1),b"")
+        d.check_bridge_port(port)
+
+    def test_active_listener_is_rejected_even_with_reuse(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            listener.bind(("127.0.0.1",0))
+            listener.listen()
+            with self.assertRaises(OSError):
+                d.check_bridge_port(listener.getsockname()[1])
 
 
 class FreshnessTests(unittest.TestCase):
