@@ -21,19 +21,23 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg libgl1 libglib2.0-0 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.txt requirements-ai.txt ./
+COPY --chmod=0644 requirements.txt requirements-ai.txt ./
 RUN pip install -r requirements.txt && \
     if [ "$INSTALL_AI" = "1" ]; then \
       pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision && \
       pip install -r requirements-ai.txt && \
       mkdir -p /opt/models && cd /opt/models && \
       YOLO_CONFIG_DIR=/tmp/yolo-build python -c 'from ultralytics import YOLO, settings; settings.update({"sync": False}); YOLO("yolo11n.pt")' && \
-      test -s /opt/models/yolo11n.pt && chmod a+r /opt/models/yolo11n.pt; \
+      test -s /opt/models/yolo11n.pt && chmod 0755 /opt/models && chmod 0644 /opt/models/yolo11n.pt; \
     fi
-COPY --from=bridge /out/bm04-lan /usr/local/bin/bm04-lan
-COPY docker_service.py test_docker_service.py ./
-RUN python -m unittest -v test_docker_service
+COPY --from=bridge --chmod=0755 /out/bm04-lan /usr/local/bin/bm04-lan
+# A host checkout may have umask 077. Normalize only public image code,
+# not mounted camera credentials, and test with the unprivileged image user.
+COPY --chmod=0644 docker_service.py test_docker_service.py ./
 RUN mkdir -p /config /data && chmod 755 /app /data
 USER 1000:1000
+RUN test -r /app/docker_service.py && test -x /usr/local/bin/bm04-lan && \
+    python -m unittest -v test_docker_service && \
+    if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.pt; fi
 EXPOSE 8080
 ENTRYPOINT ["python", "/app/docker_service.py"]
