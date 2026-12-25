@@ -26,7 +26,15 @@ jobs:
         run: docker compose --profile tailscale --profile zerotier --profile vpn-dashboard config --quiet
       - name: Build optional VPN agents
         run: |
+          # Exercise a restrictive source checkout, then check file traversal
+          # under the same lack of DAC_OVERRIDE as the deployed containers.
+          chmod 0600 vpn/vpn_agent.py
           docker compose --profile tailscale --profile zerotier build tailscale zerotier
+          for image in momcozy-tailscale:local momcozy-zerotier:local; do
+            docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+              --entrypoint python3 "$image" \
+              -c 'import runpy; runpy.run_path("/app/vpn_agent.py"); print("VPN agent readable")'
+          done
           docker run --rm --entrypoint tailscale momcozy-tailscale:local version
           docker run --rm --entrypoint /usr/sbin/zerotier-one momcozy-zerotier:local -v
       - name: Build and run embedded Go and Python tests

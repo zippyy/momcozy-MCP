@@ -113,6 +113,10 @@ def main(provider):
     else:
         raise SystemExit("Unknown provider")
     os.makedirs(os.path.dirname(SOCKET), mode=0o755, exist_ok=True)
+    # Existing named volumes can predate the image permission fix. Only this
+    # dedicated control volume is searchable by the nonroot app; never change
+    # permissions on the VPN identity/state volumes.
+    os.chmod(os.path.dirname(SOCKET), 0o755)
     if os.path.lexists(SOCKET):
         if not stat.S_ISSOCK(os.lstat(SOCKET).st_mode):
             raise SystemExit("Invalid control socket")
