@@ -36,3 +36,6 @@ lan/momcozy-lan
 
 lan/tuya-lan-short-probe/
 lan/go.mod.pre-short-probe
+
+lan/tuya-lan-bm04-repair/
+lan/go.mod.pre-bm04-repair
