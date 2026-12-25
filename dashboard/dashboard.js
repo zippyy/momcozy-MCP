@@ -34,7 +34,7 @@ function lock(message = "") {
   $("workspace").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("token").value = ""; text("login-error", message);
   $("camera-list").replaceChildren(); $("history").replaceChildren(); clearActivity();
-  clearPhoto(); resetRegion(); pill("connection", "Locked", "neutral");
+  clearPhoto(); resetRegion(); resetLLM(); pill("connection", "Locked", "neutral");
   $("token").focus();
 }
 async function api(path, method = "GET", image = false, body = undefined) {
@@ -176,7 +176,7 @@ function choose(id) {
   $("auto").checked = false;
   clearTimeout(imageTimer); clearPhoto(); showHistory([]); clearActivity();
   text("detect-error","");
-  resetRegion(); showStatus(); history(); activityHistory(); loadRegion();
+  resetRegion(); resetLLM(); showStatus(); history(); activityHistory(); loadRegion(); llmStatus();
 }
 async function refreshStatus() {
   if (!token || statusBusy) return;
@@ -189,7 +189,7 @@ async function refreshStatus() {
     pill("connection", "Connected", "ready"); text("connection-note", "");
     if (!cameras.some(c => c.camera_id === selected)) choose(cameras[0]?.camera_id || "");
     showStatus();
-    await Promise.all([history(), activityHistory()]);
+    await Promise.all([history(), activityHistory(), llmStatus()]);
   } catch {
     if (current === session) {
       pill("connection", "Connection lost", "bad");
@@ -362,3 +362,65 @@ $("auto").addEventListener("change", () => {
   if ($("auto").checked) capture();
 });
 window.addEventListener("pagehide", () => lock());
+
+let llmProfiles = [], llmBusy = false;
+function resetLLM() {
+  llmProfiles = []; $("llm-panel").hidden = true; $("llm-confirm").checked = false;
+  $("llm-profile").replaceChildren(); $("llm-mode").value = "metadata";
+  for (const id of ["llm-result","llm-result-meta","llm-error","llm-scope","llm-schedule"]) text(id,"");
+}
+function llmControls() {
+  const profile = llmProfiles.find(p => p.id === $("llm-profile").value);
+  const vision = profile?.vision === true;
+  $("llm-mode").options[1].disabled = !vision;
+  if (!vision) $("llm-mode").value = "metadata";
+  const sendingImage = $("llm-mode").value === "vision";
+  $("llm-confirm-label").hidden = !sendingImage;
+  text("llm-scope", sendingImage ? (profile.image_scope === "region" ? "Sends only the saved camera region." : "Sends the full camera frame.") : "Sends recent person counts and activity scores; no images or audio.");
+  $("llm-run").disabled = llmBusy || !profile || (sendingImage && !$("llm-confirm").checked);
+}
+function showLLMResult(result) {
+  text("llm-result", result?.status === "ok" ? result.summary : result?.error || "No analysis yet.");
+  text("llm-result-meta", result ? [result.profile, result.mode, result.person_observation?.replaceAll("_"," "), time(result.timestamp)].filter(Boolean).join(" · ") : "");
+}
+async function llmStatus() {
+  if (!selected || !token) return;
+  const current=session, camera=selection, id=selected;
+  try {
+    const info=await api(endpoint("llm",id));
+    if (current!==session || camera!==selection) return;
+    if (!info.enabled) { resetLLM(); return; }
+    $("llm-panel").hidden=false;
+    if (JSON.stringify(llmProfiles)!==JSON.stringify(info.profiles)) {
+      const old=$("llm-profile").value; llmProfiles=info.profiles;
+      $("llm-profile").replaceChildren(...llmProfiles.map(p=>{
+        const o=document.createElement("option"); o.value=p.id; o.textContent=p.id+" · "+p.model; return o;
+      }));
+      if (llmProfiles.some(p=>p.id===old)) $("llm-profile").value=old;
+      $("llm-confirm").checked=false;
+    }
+    text("llm-schedule",info.automatic ? "Automatic: "+info.automatic.profile+" · "+info.automatic.mode+" every "+info.automatic.interval_seconds+"s" : "Manual requests only.");
+    if (!llmBusy) showLLMResult(info.latest);
+    llmControls();
+  } catch {
+    if (current===session && camera===selection && !$("llm-panel").hidden) text("llm-error","AI analysis status unavailable.");
+  }
+}
+async function runLLM() {
+  if (!selected || !token || llmBusy || $("llm-run").disabled) return;
+  const current=session, camera=selection, id=selected;
+  const payload={profile:$("llm-profile").value, mode:$("llm-mode").value, confirm_image:$("llm-confirm").checked};
+  llmBusy=true; $("llm-confirm").checked=false; llmControls(); text("llm-error",""); text("llm-result","Analyzing…");
+  try {
+    const result=await api(endpoint("llm",id),"POST",false,payload);
+    if (current===session && camera===selection) showLLMResult(result);
+  } catch {
+    if (current===session && camera===selection) text("llm-error","Request rejected or unavailable. Check the profile, consent and request cooldown.");
+  } finally {
+    llmBusy=false;
+    if (token && !$("llm-panel").hidden) { llmControls(); llmStatus(); }
+  }
+}
+for (const id of ["llm-profile","llm-mode"]) $(id).addEventListener("change",()=>{$("llm-confirm").checked=false;llmControls();});
+$("llm-confirm").addEventListener("change",llmControls);
+$("llm-run").addEventListener("click",runLLM);

@@ -8,10 +8,14 @@ Self-hosted, local-first camera streaming and MCP for the Momcozy BM04. The dire
 
 - Native Go Tuya 3.3 LAN bridge for each configured BM04, with the verified split-record repair. No Android, emulator, Frida, Momcozy app, cloud API session, or host Go/Python installation at runtime for the tested LAN path.
 - FFmpeg snapshots from fresh HEVC keyframes, independent camera sessions, reconnect/backoff, and automatic container restart.
-- Authenticated MCP Streamable HTTP at `/mcp`; local CPU person detection (YOLO11n), optionally scheduled per camera. Metadata only, no footage recording.
+- Authenticated MCP Streamable HTTP at `/mcp`; local CPU person detection (configurable ONNX YOLO models), optionally scheduled per camera. Metadata only, no footage recording.
 - Persistent SQLite history: up to 500 recent person inference results and 1000 activity transitions per camera, including unavailable states. Results remain private on the host; the model cannot establish whether an infant is safe.
 
-The image is built from this repository rather than requiring a published registry image. The build needs internet access to download base images, dependencies and the official model weights. Runtime inference uses local weights; no hosted AI service is needed. Review third-party dependencies' and model weights' licenses before redistribution.
+The image is built from this repository rather than requiring a published registry image. The build needs internet access to download base images, dependencies and the official model weights. Local inference uses local weights; no hosted AI service is needed. Optional BYOK inference provides configurable remote or self-hosted LLM analysis without changing the local detectors. Review third-party dependencies' and model weights' licenses before redistribution.
+
+## Optional bring-your-own-key AI inference
+
+Configure DeepSeek, Gemini, OpenRouter, OpenAI/Codex API, Anthropic, Command Code, OpenCode Console/Go, or a self-hosted compatible endpoint. The dashboard and MCP support metadata-only requests or explicitly enabled snapshot analysis, with optional scheduled requests. [Setup and privacy documentation](docs/llm.md).
 
 ## Install on Proxmox or Apple Silicon
 

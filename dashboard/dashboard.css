@@ -21,3 +21,11 @@ main{max-width:1500px;margin:0 auto}.workspace{display:grid;grid-template-column
 .region-actions{display:flex;flex-wrap:wrap;gap:8px}
 .detector-details{margin:0 21px 12px;overflow-wrap:anywhere}
 @media(max-width:540px){.region-fields{grid-template-columns:1fr 1fr}.region-editor{margin:0 12px 12px}}
+
+.llm-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+.llm-controls label { display:flex; flex-direction:column; gap:6px; }
+.llm-controls select { font:inherit; color:inherit; background:#161e2b; border:1px solid #536177; border-radius:8px; padding:9px; max-width:100%; }
+.llm-controls #llm-confirm-label { flex-direction:row; align-items:center; flex-basis:100%; }
+#llm-result { overflow-wrap:anywhere; white-space:pre-wrap; }
+
+#llm-panel > p, .llm-controls { margin-left:21px; margin-right:21px; }

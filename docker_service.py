@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response
 import uvicorn
 import camera_events as ce
+from llm_inference import LLMService, LLMError, parse_settings as llm_settings
 from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
 
 LOG = logging.getLogger("momcozy")
@@ -345,7 +346,8 @@ DASHBOARD_FILES = {
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None):
+        self.llm = llm
         self.inner = inner
         self.token = token
         self.cameras = cameras
@@ -383,11 +385,40 @@ class BearerApp:
         if path == "/api/cameras" and method == "GET":
             statuses = await run_in_threadpool(lambda: [c.status() for c in self.cameras.values()])
             return JSONResponse(statuses, headers=DASHBOARD_HEADERS)
-        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events|region)", path)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events|region|llm)", path)
         if not match or match[1] not in self.cameras:
             return JSONResponse({"error": "Unknown camera or endpoint"}, status_code=404, headers=DASHBOARD_HEADERS)
         camera = self.cameras[match[1]]
         action = match[2]
+        if action == "llm":
+            if method == "GET":
+                return JSONResponse(self.llm.info(match[1]) if self.llm else
+                                    {"enabled": False, "profiles": [], "latest": None}, headers=DASHBOARD_HEADERS)
+            if method != "POST":
+                return JSONResponse({"error": "Method not allowed"}, status_code=405, headers=DASHBOARD_HEADERS)
+            if self.llm is None:
+                return JSONResponse({"error": "LLM not configured"}, status_code=403, headers=DASHBOARD_HEADERS)
+            try:
+                body = bytearray()
+                while True:
+                    message = await receive()
+                    if message["type"] != "http.request":
+                        raise ValueError("Request interrupted")
+                    body.extend(message.get("body", b""))
+                    if len(body) > 1024:
+                        return JSONResponse({"error": "Request too large"}, status_code=413, headers=DASHBOARD_HEADERS)
+                    if not message.get("more_body"):
+                        break
+                raw = json.loads(body)
+                if not isinstance(raw, dict) or set(raw) - {"profile", "mode", "confirm_image"}:
+                    raise ValueError("Invalid request")
+                result = await run_in_threadpool(self.llm.analyze, match[1], raw.get("profile"),
+                                                 raw.get("mode", "metadata"), raw.get("confirm_image", False))
+                return JSONResponse(result, headers=DASHBOARD_HEADERS)
+            except LLMError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400, headers=DASHBOARD_HEADERS)
+            except (ValueError, UnicodeError):
+                return JSONResponse({"error": "Invalid analysis request"}, status_code=400, headers=DASHBOARD_HEADERS)
         if action == "region":
             if self.regions is None:
                 return JSONResponse({"error": "Region editing unavailable"}, status_code=503, headers=DASHBOARD_HEADERS)
@@ -464,7 +495,7 @@ class BearerApp:
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -518,7 +549,26 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
             raise ValueError("limit must be 1–1000")
         return activity.recent(camera_id, limit) if activity is not None else []
 
-    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions)
+    if llm is not None:
+        @mcp.tool()
+        def list_llm_profiles(camera_id: str) -> dict:
+            """List configured BYOK inference profiles and modes for this camera."""
+            get(camera_id)
+            return llm.info(camera_id)
+
+        @mcp.tool()
+        def analyze_camera(camera_id: str, profile: str, mode: str = "metadata", confirm_image: bool = False) -> dict:
+            """Run paid inference against a configured endpoint. Metadata leaves the server; vision sends a fresh image only with explicit user consent and confirm_image=true. Not a safety assessment."""
+            get(camera_id)
+            return llm.analyze(camera_id, profile, mode, confirm_image)
+
+        @mcp.tool()
+        def get_latest_llm_analysis(camera_id: str) -> dict:
+            """Read the last supplemental AI observation without a provider request."""
+            get(camera_id)
+            return llm.info(camera_id)
+
+    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm)
 
 
 def main():
@@ -592,7 +642,18 @@ def main():
     expiration = threading.Thread(target=expiration_loop, daemon=True)
     detector = Detector(os.getenv("MOMCOZY_MODEL", DEFAULT_MODEL),
                         thresholds["person"], thresholds["person_image_size"], thresholds["person_low_light"])
-    app = make_app(cameras, detector, token, port, hosts, activity, regions)
+    llm = None
+    try:
+        path = CONFIG / "llm.json"
+        if path.exists() or path.is_symlink():
+            settings = llm_settings(json.loads(private_file(CONFIG, "llm.json").read_text()), cameras,
+                                    lambda name: private_file(CONFIG, name).read_text())
+            if settings:
+                llm = LLMService(settings, cameras, activity, regions)
+                LOG.info("Optional BYOK inference enabled")
+    except Exception:
+        LOG.warning("Invalid private LLM configuration; BYOK disabled, local monitoring continues")
+    app = make_app(cameras, detector, token, port, hosts, activity, regions, llm)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:
@@ -603,8 +664,10 @@ def main():
             camera.start(detector)
         for worker in workers:
             worker.start()
+        if llm: llm.start()
         uvicorn.run(app, host=bind, port=port, access_log=False, timeout_graceful_shutdown=20)
     finally:
+        if llm: llm.stop()
         for camera in cameras.values():
             camera.stop.set()
         activity_stop.set()

@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "cameras": ["nursery"],
+  "allow_images": false,
+  "cooldown_seconds": 15,
+  "profiles": {
+    "gemini": {
+      "provider": "gemini",
+      "model": "gemini-3.6-flash",
+      "api_key_file": "llm-gemini-key",
+      "vision": true,
+      "image_scope": "region",
+      "max_tokens": 768
+    }
+  },
+  "automatic": {}
+}

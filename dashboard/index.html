@@ -80,6 +80,21 @@
           <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Confidence</th></tr></thead><tbody id="history"></tbody></table></div>
           <p id="empty-history" class="muted empty">No detection history yet.</p>
         </section>
+        <section class="card events" id="llm-panel" hidden aria-labelledby="llm-title">
+          <div class="card-header"><div><h2 id="llm-title">AI analysis</h2><p class="small muted">Supplemental BYOK inference</p></div></div>
+          <div class="llm-controls">
+            <label>Provider and model<select id="llm-profile"></select></label>
+            <label>Input<select id="llm-mode"><option value="metadata">Detection metadata only</option><option value="vision">Camera snapshot + metadata</option></select></label>
+            <label class="small" id="llm-confirm-label" hidden><input type="checkbox" id="llm-confirm"> I consent to send this camera image to the configured provider.</label>
+            <button id="llm-run" class="primary" type="button">Analyze</button>
+          </div>
+          <p id="llm-scope" class="small muted"></p>
+          <p id="llm-schedule" class="small muted"></p>
+          <p id="llm-result" role="status"></p>
+          <p id="llm-result-meta" class="small muted"></p>
+          <p id="llm-error" class="error" role="status"></p>
+          <p class="small muted">Provider requests may incur charges. Observations do not establish safety or absence.</p>
+        </section>
         <p class="notice">General person detection is not validated for infants, sleep safety, breathing, or medical decisions. Keep your regular baby monitor available.</p>
       </section>
     </div>

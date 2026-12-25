@@ -26,3 +26,6 @@
 !prepare_person_models.py
 !test_person_detection.py
 !benchmark_person.py
+
+!llm_inference.py
+!test_llm_inference.py
