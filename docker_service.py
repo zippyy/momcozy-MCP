@@ -1,0 +1,430 @@
+"""Headless BM04 supervisor and authenticated MCP over streamable HTTP."""
+from __future__ import annotations
+
+import argparse
+import collections
+import dataclasses
+import datetime as dt
+import hmac
+import io
+import ipaddress
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import sqlite3
+import threading
+import time
+import urllib.request
+
+from mcp.server.fastmcp import FastMCP, Image
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import JSONResponse
+import uvicorn
+
+LOG = logging.getLogger("momcozy")
+CONFIG = Path("/config")
+BRIDGE = "/usr/local/bin/bm04-lan"
+WARNING = "General person detection; not validated for infants, sleep safety, breathing or medical decisions."
+ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}\Z")
+TOKEN = re.compile(rb"[A-Za-z0-9_-]{32,256}\Z")
+RFC1918 = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def private_file(root: Path, name: str) -> Path:
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+        raise ValueError("Private files must be simple filenames in /config")
+    path = root / name
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+        raise ValueError("Private file missing or not mode 600")
+    return path
+
+
+@dataclasses.dataclass(frozen=True)
+class Camera:
+    id: str
+    ip: str
+    credentials: Path
+    codec: str
+    interval: int
+    port: int
+
+
+def read_config(root=CONFIG):
+    raw = json.loads(private_file(root, "cameras.json").read_text())
+    cs = raw["cameras"]
+    if not isinstance(cs, list) or not 1 <= len(cs) <= 8:
+        raise ValueError("Configure between one and eight cameras")
+    cameras = []
+    seen, addresses, devices = set(), set(), set()
+    for i, c in enumerate(cs):
+        name = c["id"]
+        addr = ipaddress.IPv4Address(c["ip"])
+        if not isinstance(name, str) or not ID.fullmatch(name) or name in seen:
+            raise ValueError("Invalid or duplicate camera alias")
+        if not any(addr in net for net in RFC1918) or addr in addresses:
+            raise ValueError("Unique private IPv4 camera addresses required")
+        path = private_file(root, c["credentials"])
+        keys = json.loads(path.read_text())
+        if not all(isinstance(keys.get(k), str) and keys[k] for k in ("device_id", "local_key", "p2p_password", "uid")) or len(keys["local_key"].encode()) != 16:
+            raise ValueError("Incomplete camera credential file")
+        if keys["device_id"] in devices:
+            raise ValueError("Duplicate camera credentials")
+        codec = c.get("codec", "hevc")
+        interval = c.get("detection_interval", 0)
+        if codec not in ("hevc", "h264") or type(interval) is not int or not (interval == 0 or 5 <= interval <= 3600):
+            raise ValueError("Invalid codec or detection interval (0 or 5–3600 seconds)")
+        seen.add(name)
+        addresses.add(addr)
+        devices.add(keys["device_id"])
+        cameras.append(Camera(name, str(addr), path, codec, interval, 8765 + i))
+    return cameras
+
+
+def read_token(root=CONFIG):
+    token = private_file(root, "api-token").read_bytes().strip()
+    if not TOKEN.fullmatch(token):
+        raise ValueError("Use a randomly generated URL-safe token with at least 32 characters")
+    return token
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def request_local(url):
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect()
+    ).open(url, timeout=3)
+
+
+def fresh(st, max_age=15):
+    try:
+        stamp = dt.datetime.fromisoformat(st["last_video"].replace("Z", "+00:00"))
+        age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
+        return bool(st["connected"] and int(st["keyframes"]) > 0 and -5 <= age <= max_age)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return False
+
+
+class History:
+    """Bounded metadata-only history, no images or audio."""
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.Lock()
+        with self.db:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS detections (
+                seq INTEGER PRIMARY KEY, camera_id TEXT NOT NULL, metadata TEXT NOT NULL
+            )""")
+            self.db.execute("CREATE INDEX IF NOT EXISTS by_camera ON detections (camera_id, seq)")
+
+    def append(self, camera_id, result):
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO detections (camera_id, metadata) VALUES (?, ?)",
+                            (camera_id, json.dumps(result)))
+            self.db.execute("""DELETE FROM detections WHERE camera_id = ? AND seq NOT IN
+                (SELECT seq FROM detections WHERE camera_id = ? ORDER BY seq DESC LIMIT 500)""",
+                            (camera_id, camera_id))
+
+    def recent(self, camera_id, limit):
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT metadata FROM detections WHERE camera_id = ? ORDER BY seq DESC LIMIT ?",
+                (camera_id, limit)).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+
+class CameraRuntime:
+    def __init__(self, cfg, database=None):
+        self.database = database
+        self.cfg = cfg
+        self.base = f"http://127.0.0.1:{cfg.port}"
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.frame_lock = threading.Lock()
+        self.history = collections.deque(maxlen=500)
+        self.proc = None
+        self.thread = None
+        self.detector_thread = None
+
+    def command(self):
+        c = self.cfg
+        return [BRIDGE, "--ip", c.ip, "--credentials", str(c.credentials),
+                "--port", str(c.port), "--codec", c.codec]
+
+    def supervise(self):
+        delay = 2
+        while not self.stop.is_set():
+            started = time.monotonic()
+            try:
+                # Do not expose upstream SDK errors or secret arguments to logs.
+                self.proc = subprocess.Popen(self.command(), stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL)
+                LOG.info("Bridge launched for %s", self.cfg.id)
+                while not self.stop.wait(1) and self.proc.poll() is None:
+                    pass
+            except OSError:
+                LOG.error("Unable to launch bridge for %s", self.cfg.id)
+            finally:
+                if self.proc is not None:
+                    if self.proc.poll() is None:
+                        self.proc.terminate()
+                        try:
+                            self.proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            self.proc.kill()
+                            self.proc.wait()
+                    self.proc = None
+            if not self.stop.is_set():
+                delay = 2 if time.monotonic() - started > 60 else min(delay * 2, 60)
+                LOG.warning("Bridge exited for %s; retry in %ds", self.cfg.id, delay)
+                self.stop.wait(delay)
+
+    def start(self, detector):
+        self.thread = threading.Thread(target=self.supervise, daemon=True)
+        self.thread.start()
+        if self.cfg.interval:
+            self.detector_thread = threading.Thread(target=self.continuous, args=(detector,), daemon=True)
+            self.detector_thread.start()
+
+    def continuous(self, detector):
+        while not self.stop.wait(self.cfg.interval):
+            self.detect(detector)
+
+    def status(self):
+        st = {"camera_id": self.cfg.id, "connected": False, "ready": False, "state": "unavailable"}
+        try:
+            if self.proc is None or self.proc.poll() is not None:
+                return st
+            with request_local(self.base + "/status") as resp:
+                raw = json.loads(resp.read(65536))
+            for k in ("codec", "connected", "state", "width", "height", "fps",
+                      "video_units", "keyframes", "last_video"):
+                if k in raw:
+                    st[k] = raw[k]
+            st["ready"] = fresh(raw)
+        except (OSError, ValueError, TypeError):
+            pass
+        return st
+
+    def snapshot(self):
+        with self.frame_lock:
+            st = self.status()
+            if not st["ready"]:
+                raise RuntimeError("Camera has no fresh keyframe")
+            fps = st.get("fps", 25)
+            if type(fps) is not int or not 1 <= fps <= 120:
+                fps = 25
+            cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                   "-xerror", "-err_detect", "explode", "-rw_timeout", "10000000",
+                   "-f", self.cfg.codec, "-framerate", str(fps),
+                   "-i", self.base + "/video." + self.cfg.codec,
+                   "-an", "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2",
+                   "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"]
+            try:
+                out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     timeout=18, check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                raise RuntimeError("Unable to decode a fresh camera frame") from None
+            if not out.startswith(b"\xff\xd8") or not out.endswith(b"\xff\xd9") or len(out) > 4_000_000:
+                raise RuntimeError("No valid snapshot received")
+            return out
+
+    def detect(self, detector):
+        result = {"camera_id": self.cfg.id, "timestamp": now(), "warning": WARNING}
+        try:
+            if not detector.available():
+                raise RuntimeError("Local person model not installed")
+            result.update(detector.infer(self.snapshot()))
+        except Exception:
+            result["error"] = "Local detector unavailable or no decodable fresh frame"
+        with self.lock:
+            self.history.append(result)
+        if self.database is not None:
+            try:
+                self.database.append(self.cfg.id, result)
+            except sqlite3.Error:
+                LOG.warning("Metadata history write failed for %s", self.cfg.id)
+        return result
+
+    def recent(self, limit=20):
+        if self.database is not None:
+            try:
+                return self.database.recent(self.cfg.id, limit)
+            except sqlite3.Error:
+                LOG.warning("Metadata history read failed for %s", self.cfg.id)
+        with self.lock:
+            return list(self.history)[-limit:][::-1]
+
+
+class Detector:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.lock = threading.Lock()
+        self.model = None
+
+    def available(self):
+        return self.path.suffix == ".pt" and self.path.is_file()
+
+    def infer(self, jpg):
+        from PIL import Image as PILImage
+        from ultralytics import YOLO, settings
+
+        with self.lock:
+            if self.model is None:
+                settings.update({"sync": False})
+                self.model = YOLO(str(self.path))
+            names = self.model.names
+            if isinstance(names, list):
+                names = dict(enumerate(names))
+            classes = [int(k) for k, v in names.items() if str(v).lower() == "person"]
+            if not classes:
+                raise RuntimeError("No person class")
+            frame = PILImage.open(io.BytesIO(jpg)).convert("RGB")
+            result = self.model.predict(source=frame, classes=classes, conf=0.35,
+                                        imgsz=640, device="cpu", verbose=False, save=False)[0]
+            items = []
+            if result.boxes is not None:
+                for conf, xy in zip(result.boxes.conf.cpu().tolist(), result.boxes.xyxyn.cpu().tolist()):
+                    items.append({"confidence": round(float(conf), 3),
+                                  "box_normalized": [round(float(v), 4) for v in xy]})
+            return {"person_count": len(items), "detections": items}
+
+
+class BearerApp:
+    def __init__(self, inner, token, cameras):
+        self.inner = inner
+        self.token = token
+        self.cameras = cameras
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await self.inner(scope, receive, send)
+        if scope["type"] != "http":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+        valid = False
+        if len(values) == 1:
+            scheme, _, value = values[0].partition(b" ")
+            valid = scheme.lower() == b"bearer" and hmac.compare_digest(value, self.token)
+        if not valid:
+            return await JSONResponse({"error": "Unauthorized"}, status_code=401,
+                                      headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})(scope, receive, send)
+        if scope["path"] == "/healthz" and scope["method"] == "GET":
+            return await JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})(scope, receive, send)
+        return await self.inner(scope, receive, send)
+
+
+def make_app(cameras, detector, token, port, allowed_hosts):
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
+        allowed_origins=[],
+    )
+    mcp = FastMCP("Momcozy BM04", stateless_http=True, json_response=True,
+                  streamable_http_path="/mcp", port=port, transport_security=security)
+    def get(camera_id):
+        if camera_id not in cameras:
+            raise ValueError("Unknown camera ID; use list_cameras")
+        return cameras[camera_id]
+
+    @mcp.tool()
+    def list_cameras() -> list[dict]:
+        """List configured camera aliases and current stream readiness."""
+        return [c.status() for c in cameras.values()]
+
+    @mcp.tool()
+    def get_camera_status(camera_id: str) -> dict:
+        """Read live stream status. A connected camera is not a safety assessment."""
+        return get(camera_id).status()
+
+    @mcp.tool()
+    def get_snapshot(camera_id: str) -> Image:
+        """Return one fresh JPEG only when requested. A remote MCP client may upload it."""
+        return Image(data=get(camera_id).snapshot(), format="jpeg")
+
+    @mcp.tool()
+    def detect_person(camera_id: str) -> dict:
+        """Run local CPU person detection; returns only metadata, not an infant-safety assessment."""
+        return get(camera_id).detect(detector)
+
+    @mcp.tool()
+    def get_recent_detections(camera_id: str, limit: int = 20) -> list[dict]:
+        """Recent local inference results, newest first. Errors are not empty detections."""
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be 1–500")
+        return get(camera_id).recent(limit)
+
+    return BearerApp(mcp.streamable_http_app(), token, cameras)
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument("--healthcheck", action="store_true")
+    args = args.parse_args()
+    port = int(os.getenv("MOMCOZY_PORT", "8080"))
+    if not 1024 <= port <= 65535 or 8765 <= port <= 8772:
+        raise SystemExit("Choose an MCP port outside 8765–8772, at least 1024")
+    try:
+        token = read_token()
+        if args.healthcheck:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/healthz",
+                                         headers={"Authorization": "Bearer " + token.decode()})
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=3) as resp:
+                return 0 if resp.status == 200 else 1
+        configs = read_config()
+    except Exception:
+        if args.healthcheck:
+            return 1
+        raise SystemExit("Invalid or unreadable private configuration. See README.") from None
+
+    bind = os.getenv("MOMCOZY_BIND", "127.0.0.1")
+    if bind not in ("127.0.0.1", "0.0.0.0"):
+        raise SystemExit("MOMCOZY_BIND must be 127.0.0.1 or 0.0.0.0")
+    hosts = [v.strip() for v in os.getenv("MOMCOZY_ALLOWED_HOSTS", "").split(",") if v.strip()]
+    if bind == "0.0.0.0" and not hosts:
+        raise SystemExit("For remote MCP access configure exact MOMCOZY_ALLOWED_HOSTS and protect with TLS")
+    if any(not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", v) for v in hosts):
+        raise SystemExit("Allowed hosts must be literal hostnames or IPv4 addresses with optional port")
+    # Fail before starting cameras if any reserved bridge port is already occupied.
+    import socket
+    for c in configs:
+        try:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", c.port))
+        except OSError:
+            raise SystemExit(f"Local bridge port {c.port} already in use; stop the old bridge") from None
+    os.umask(0o077)
+    try:
+        database = History("/data/detections.sqlite3")
+    except sqlite3.Error:
+        raise SystemExit("Cannot open /data metadata database; check directory ownership") from None
+    cameras = {c.id: CameraRuntime(c, database) for c in configs}
+    detector = Detector(os.getenv("MOMCOZY_MODEL", "/opt/models/yolo11n.pt"))
+    app = make_app(cameras, detector, token, port, hosts)
+    if not detector.available():
+        LOG.warning("Person model not installed; detection tools will report unavailable")
+    try:
+        for camera in cameras.values():
+            camera.start(detector)
+        uvicorn.run(app, host=bind, port=port, access_log=False, timeout_graceful_shutdown=20)
+    finally:
+        for camera in cameras.values():
+            camera.stop.set()
+        for camera in cameras.values():
+            if camera.thread is not None:
+                camera.thread.join(timeout=8)
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    raise SystemExit(main())

@@ -179,8 +179,9 @@ func (d *depacketizer) push(p []byte) [][]byte {
 func (d *depacketizer) pushHEVC(p []byte) [][]byte {
     // Experimental BM04 long-header mismatch: on some IDR fragments the
     // upstream parser leaves eight additional bytes before the RTP payload.
-    // This restores only the observed prefix alignment, NOT the missing data
-    // byte at the end of each full fragment. Video remains corrupt on BM04.
+    // This legacy fallback only restores prefix alignment, not missing data.
+    // The build-time split-record repair restores the actual trailing byte
+    // before the upstream media parser; normal repaired packets skip this.
     if len(p) >= 12 && p[0] != 0x62 && p[8] == 0x62 && p[9] == 0x01 {
         switch p[10] {
         case 0x93:

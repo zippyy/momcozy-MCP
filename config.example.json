@@ -1,0 +1,11 @@
+{
+  "cameras": [
+    {
+      "id": "nursery",
+      "ip": "CAMERA_PRIVATE_IP",
+      "credentials": "nursery.json",
+      "codec": "hevc",
+      "detection_interval": 15
+    }
+  ]
+}

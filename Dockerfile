@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+FROM golang:1.26.2-bookworm AS bridge
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/lan
+COPY lan/go.mod ./
+RUN go mod download github.com/luukvisser/tuya-lan
+COPY lan/main.go lan/main_test.go ./
+COPY research/prepare_lan_repair.py /src/prepare_lan_repair.py
+RUN python3 /src/prepare_lan_repair.py --self-test && \
+    python3 /src/prepare_lan_repair.py --bridge-dir /src/lan && \
+    go mod tidy && \
+    go test github.com/luukvisser/tuya-lan -run '^TestBM04' -v && \
+    go test ./... && \
+    CGO_ENABLED=0 go build -trimpath -o /out/bm04-lan .
+
+FROM python:3.12-slim-bookworm
+ARG INSTALL_AI=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_NO_CACHE_DIR=1 \
+    HOME=/data YOLO_CONFIG_DIR=/data/ultralytics \
+    MOMCOZY_MODEL=/opt/models/yolo11n.pt OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg libgl1 libglib2.0-0 ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt requirements-ai.txt ./
+RUN pip install -r requirements.txt && \
+    if [ "$INSTALL_AI" = "1" ]; then \
+      pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision && \
+      pip install -r requirements-ai.txt && \
+      mkdir -p /opt/models && cd /opt/models && \
+      YOLO_CONFIG_DIR=/tmp/yolo-build python -c 'from ultralytics import YOLO, settings; settings.update({"sync": False}); YOLO("yolo11n.pt")' && \
+      test -s /opt/models/yolo11n.pt && chmod a+r /opt/models/yolo11n.pt; \
+    fi
+COPY --from=bridge /out/bm04-lan /usr/local/bin/bm04-lan
+COPY docker_service.py test_docker_service.py ./
+RUN python -m unittest -v test_docker_service
+RUN mkdir -p /config /data && chmod 755 /app /data
+USER 1000:1000
+EXPOSE 8080
+ENTRYPOINT ["python", "/app/docker_service.py"]

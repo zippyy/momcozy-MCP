@@ -1,0 +1,13 @@
+# Allowlist build inputs; camera secrets, footage and diagnostic logs never enter the context.
+*
+!Dockerfile
+!requirements.txt
+!requirements-ai.txt
+!lan/
+!lan/go.mod
+!lan/main.go
+!lan/main_test.go
+!research/
+!research/prepare_lan_repair.py
+!docker_service.py
+!test_docker_service.py
