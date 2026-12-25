@@ -32,3 +32,6 @@
 
 !llm_catalog.py
 !test_llm_catalog.py
+
+!vpn_access.py
+!test_vpn_access.py

@@ -17,13 +17,17 @@ The image is built from this repository rather than requiring a published regist
 
 Configure DeepSeek, Gemini, OpenRouter, OpenAI/Codex API, Anthropic, Command Code GOAT, OpenCode Go (subscription model imports), OpenCode Console, or a self-hosted compatible endpoint. The dashboard and MCP support metadata-only requests or explicitly enabled snapshot analysis, with optional scheduled requests. [Setup and privacy documentation](docs/llm.md).
 
+## Optional Tailscale / ZeroTier remote access
+
+Use existing host VPN clients or opt-in Docker profiles to reach BM04 cameras on remote routed private IPv4 subnets. A separate VPN-only relay can expose the authenticated dashboard and MCP on selected Tailscale and ZeroTier interfaces without exposing the raw camera streams. Tailscale Serve can also provide private HTTPS. [VPN setup, site routing, and diagnostics](docs/vpn.md). Remote ICE/UDP streaming still needs real-camera validation at each site.
+
 ## Install on Proxmox or Apple Silicon
 
 Use Docker Engine with Compose v2 inside a Linux host or VM with a bridged LAN interface:
 - Proxmox: a Debian/Ubuntu **amd64** VM with its NIC bridged to the camera LAN or routed to it with permitted UDP traffic. Avoid installing application dependencies directly on the hypervisor.
 - Headless M1 Mac: an **arm64** Linux VM using a bridged network interface and Docker Engine. macOS container networking is different; the Docker Desktop/NAT route has not been verified for this P2P protocol. Direct UDP reachability and the advertised local address matter.
 
-Ensure each camera has a stable private IPv4 address. No router port forwards, public ingress, privileged container, or USB emulator access is needed. Stop your previous experimental bridge if it is using port 8765 on the same host.
+Ensure each camera has a stable private IPv4 address. No router port forwards, public ingress, privileged container, or USB emulator access is needed for local operation. Optional Docker-managed VPN agents require host-network NET_ADMIN and /dev/net/tun in a dedicated Linux VM; the application itself remains unprivileged. Stop your previous experimental bridge if it is using port 8765 on the same host.
 
 ```sh
 git clone https://github.com/zippyy/momcozy-MCP.git
@@ -146,7 +150,7 @@ Open `http://127.0.0.1:8080/` on the Docker host, or through the SSH tunnel docu
 
 The dashboard displays camera aliases, stream readiness, resolution/FPS, recent person detections, and a fresh on-demand JPEG snapshot. Enable the optional 15-second refresh for a periodically updated preview (not continuous live video); refresh waits for the previous capture to finish. Each snapshot is decoded in memory. Detection history and images are accessible only with the existing bearer token; static page assets contain no private camera data. No third-party scripts, remote images, or CDNs are used. The dashboard does not modify camera settings.
 
-When accessing it remotely, use an SSH tunnel or a trusted HTTPS reverse proxy with the exact approved Host and the authorization header. Never expose the cameras or dashboard to the internet. A successful detection is not a safety assessment; errors remain distinct from zero detections.
+When accessing it remotely, use [the optional VPN integration](docs/vpn.md), an SSH tunnel or a trusted HTTPS reverse proxy with the exact approved Host and the authorization header. Never expose the cameras or dashboard to the internet. A successful detection is not a safety assessment; errors remain distinct from zero detections.
 
 ## Motion, cry-like audio, Home Assistant and notifications
 

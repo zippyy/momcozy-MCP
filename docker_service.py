@@ -28,6 +28,7 @@ import uvicorn
 import camera_events as ce
 from llm_inference import LLMService, LLMError, parse_settings as llm_settings
 from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
+from vpn_access import vpn_hosts, route_check
 
 LOG = logging.getLogger("momcozy")
 CONFIG = Path("/config")
@@ -574,6 +575,7 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--healthcheck", action="store_true")
+    args.add_argument("--check-routes", action="store_true", help="Probe each configured camera TCP signalling path; no camera login")
     args = args.parse_args()
     port = int(os.getenv("MOMCOZY_PORT", "8080"))
     if not 1024 <= port <= 65535 or 8765 <= port <= 8772:
@@ -586,6 +588,10 @@ def main():
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=3) as resp:
                 return 0 if resp.status == 200 else 1
         configs = read_config()
+        if args.check_routes:
+            results = [{"camera_id": c.id, **route_check(c.ip)} for c in configs]
+            print(json.dumps(results, indent=2))
+            return 0 if all(r["tcp_6668"] and r.get("tcp_source_matches_udp") for r in results) else 1
         path = CONFIG / "features.json"
         raw_features = json.loads(private_file(CONFIG, "features.json").read_text()) if path.exists() or path.is_symlink() else {}
         flags, thresholds, mqtt_config, push_config = ce.settings(
@@ -600,6 +606,15 @@ def main():
     if bind not in ("127.0.0.1", "0.0.0.0"):
         raise SystemExit("MOMCOZY_BIND must be 127.0.0.1 or 0.0.0.0")
     hosts = [v.strip() for v in os.getenv("MOMCOZY_ALLOWED_HOSTS", "").split(",") if v.strip()]
+    try:
+        # Only explicit VPN IPs, never a broad DNS-rebinding exception.
+        overlay_hosts = vpn_hosts(os.getenv("MOMCOZY_VPN_IPS", ""), port)
+        if overlay_hosts and bind != "127.0.0.1":
+            LOG.warning("VPN dashboard relay requires MOMCOZY_BIND=127.0.0.1; automatic VPN hosts disabled")
+        else:
+            hosts.extend(overlay_hosts)
+    except ValueError:
+        LOG.warning("Invalid MOMCOZY_VPN_IPS; VPN dashboard hosts were not added")
     if bind == "0.0.0.0" and not hosts:
         raise SystemExit("For remote MCP access configure exact MOMCOZY_ALLOWED_HOSTS and protect with TLS")
     if any(not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]+)?", v) for v in hosts):

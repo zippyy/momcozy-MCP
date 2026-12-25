@@ -43,3 +43,6 @@ lan/go.mod.pre-bm04-repair
 # Headless Docker installation; never commit the per-install secrets or local state.
 /config/
 /data/
+
+# Optional VPN node state (normally persisted in Docker named volumes).
+/vpn-state/

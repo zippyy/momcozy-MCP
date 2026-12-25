@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Validate all optional Compose profiles
+        run: docker compose --profile tailscale --profile zerotier --profile vpn-dashboard config --quiet
       - name: Build and run embedded Go and Python tests
         run: docker build --platform linux/${{ matrix.arch }} -t momcozy-mcp:ci .
       - name: Verify executable dependencies

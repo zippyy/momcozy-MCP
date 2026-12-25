@@ -16,6 +16,7 @@ services:
       MOMCOZY_BIND: "${MOMCOZY_BIND:-127.0.0.1}"
       MOMCOZY_PORT: "${MOMCOZY_PORT:-8080}"
       MOMCOZY_ALLOWED_HOSTS: "${MOMCOZY_ALLOWED_HOSTS:-}"
+      MOMCOZY_VPN_IPS: "${MOMCOZY_VPN_IPS:-}"
       MOMCOZY_MODEL: "${MOMCOZY_MODEL:-/opt/models/yolo26m.onnx}"
     volumes:
       - ./config:/config:ro
@@ -32,3 +33,64 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # Optional managed clients for a dedicated Linux VM. They deliberately share
+  # its routing namespace, so the BM04 UDP transport can use subnet routes.
+  # Do not start duplicate clients if the VM already runs the native agents.
+  tailscale:
+    profiles: ["tailscale"]
+    image: tailscale/tailscale:latest
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    entrypoint: ["tailscaled", "--statedir=/var/lib/tailscale", "--tun=tailscale0"]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    security_opt:
+      - no-new-privileges:true
+
+  zerotier:
+    profiles: ["zerotier"]
+    build:
+      context: ./vpn
+    image: momcozy-zerotier:local
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - zerotier-state:/var/lib/zerotier-one
+    security_opt:
+      - no-new-privileges:true
+
+  # No VPN keys, camera credentials or raw streams mounted in this relay.
+  vpn-dashboard:
+    profiles: ["vpn-dashboard"]
+    image: momcozy-mcp:local
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - momcozy
+    entrypoint: ["python", "/app/vpn_access.py", "serve"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      MOMCOZY_PORT: "${MOMCOZY_PORT:-8080}"
+      MOMCOZY_VPN_IPS: "${MOMCOZY_VPN_IPS:-}"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+
+volumes:
+  tailscale-state:
+  zerotier-state:

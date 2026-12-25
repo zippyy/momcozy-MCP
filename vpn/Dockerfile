@@ -1,0 +1,13 @@
+# syntax=docker/dockerfile:1
+# Official signed ZeroTier Debian packages; works on Debian amd64 and arm64.
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
+    mkdir -p /usr/share/keyrings && \
+    curl -fsSL https://download.zerotier.com/contact%40zerotier.com.gpg | \
+      gpg --dearmor --output /usr/share/keyrings/zerotier.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/zerotier.gpg] https://download.zerotier.com/debian/bookworm bookworm main" > /etc/apt/sources.list.d/zerotier.list && \
+    apt-get update && apt-get install -y --no-install-recommends zerotier-one && \
+    rm -rf /var/lib/apt/lists/* /var/lib/zerotier-one && \
+    mkdir -m 0700 /var/lib/zerotier-one
+VOLUME ["/var/lib/zerotier-one"]
+ENTRYPOINT ["/usr/sbin/zerotier-one", "/var/lib/zerotier-one"]
