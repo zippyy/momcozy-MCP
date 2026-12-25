@@ -33,3 +33,6 @@ __pycache__/
 lan/tuya-lan-tail-probe/
 lan/go.mod.pre-tail-probe
 lan/momcozy-lan
+
+lan/tuya-lan-short-probe/
+lan/go.mod.pre-short-probe
