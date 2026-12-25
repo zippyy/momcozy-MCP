@@ -18,10 +18,12 @@ import sqlite3
 import threading
 import time
 import urllib.request
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import FileResponse, JSONResponse, Response
 import uvicorn
 
 LOG = logging.getLogger("momcozy")
@@ -298,11 +300,76 @@ class Detector:
             return {"person_count": len(items), "detections": items}
 
 
+DASHBOARD = Path(__file__).resolve().parent / "dashboard"
+DASHBOARD_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+        "connect-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+}
+DASHBOARD_FILES = {
+    "/": ("index.html", "text/html"),
+    "/dashboard.css": ("dashboard.css", "text/css"),
+    "/dashboard.js": ("dashboard.js", "text/javascript"),
+}
+
+
 class BearerApp:
-    def __init__(self, inner, token, cameras):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts):
         self.inner = inner
         self.token = token
         self.cameras = cameras
+        self.detector = detector
+        self.allowed_hosts = {"127.0.0.1", "localhost", f"127.0.0.1:{port}", f"localhost:{port}"}
+        self.allowed_hosts.update(host.lower() for host in allowed_hosts)
+
+    def dashboard_host_allowed(self, scope):
+        hosts = [v.decode("latin1").lower() for k, v in scope["headers"] if k.lower() == b"host"]
+        if len(hosts) != 1 or hosts[0] not in self.allowed_hosts:
+            return False
+        origins = [v.decode("latin1") for k, v in scope["headers"] if k.lower() == b"origin"]
+        if origins:
+            if len(origins) != 1:
+                return False
+            try:
+                origin = urlsplit(origins[0])
+                if (origin.scheme not in ("http", "https") or origin.netloc.lower() != hosts[0]
+                        or origin.path or origin.query or origin.fragment):
+                    return False
+            except ValueError:
+                return False
+        return True
+
+    def authorized(self, scope):
+        values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+        if len(values) != 1:
+            return False
+        scheme, _, value = values[0].partition(b" ")
+        return scheme.lower() == b"bearer" and hmac.compare_digest(value, self.token)
+
+    async def dashboard_api(self, path, method):
+        if path == "/api/cameras" and method == "GET":
+            statuses = await run_in_threadpool(lambda: [c.status() for c in self.cameras.values()])
+            return JSONResponse(statuses, headers=DASHBOARD_HEADERS)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect)", path)
+        if not match or match[1] not in self.cameras:
+            return JSONResponse({"error": "Unknown camera or endpoint"}, status_code=404, headers=DASHBOARD_HEADERS)
+        camera = self.cameras[match[1]]
+        action = match[2]
+        if method != ("POST" if action == "detect" else "GET"):
+            return JSONResponse({"error": "Method not allowed"}, status_code=405, headers=DASHBOARD_HEADERS)
+        try:
+            if action == "snapshot":
+                jpg = await run_in_threadpool(camera.snapshot)
+                return Response(jpg, media_type="image/jpeg", headers=DASHBOARD_HEADERS)
+            if action == "detect":
+                result = await run_in_threadpool(camera.detect, self.detector)
+                return JSONResponse(result, headers=DASHBOARD_HEADERS)
+            result = await run_in_threadpool(camera.recent, 50)
+            return JSONResponse(result, headers=DASHBOARD_HEADERS)
+        except Exception:
+            return JSONResponse({"error": "Camera data unavailable"}, status_code=503, headers=DASHBOARD_HEADERS)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -310,15 +377,24 @@ class BearerApp:
         if scope["type"] != "http":
             await send({"type": "websocket.close", "code": 1008})
             return
-        values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
-        valid = False
-        if len(values) == 1:
-            scheme, _, value = values[0].partition(b" ")
-            valid = scheme.lower() == b"bearer" and hmac.compare_digest(value, self.token)
-        if not valid:
+        path, method = scope["path"], scope["method"]
+        dashboard = path in DASHBOARD_FILES or path.startswith("/api/")
+        if dashboard and not self.dashboard_host_allowed(scope):
+            return await JSONResponse({"error": "Invalid dashboard host or origin"}, status_code=421,
+                                      headers=DASHBOARD_HEADERS)(scope, receive, send)
+        # The public shell contains no configured camera names, status or token.
+        # All camera data and actions require the same bearer token as MCP.
+        if path in DASHBOARD_FILES and method == "GET":
+            filename, media_type = DASHBOARD_FILES[path]
+            return await FileResponse(DASHBOARD / filename, media_type=media_type,
+                                      headers=DASHBOARD_HEADERS)(scope, receive, send)
+        if not self.authorized(scope):
             return await JSONResponse({"error": "Unauthorized"}, status_code=401,
                                       headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})(scope, receive, send)
-        if scope["path"] == "/healthz" and scope["method"] == "GET":
+        if path.startswith("/api/"):
+            response = await self.dashboard_api(path, method)
+            return await response(scope, receive, send)
+        if path == "/healthz" and method == "GET":
             return await JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await self.inner(scope, receive, send)
 
@@ -363,7 +439,7 @@ def make_app(cameras, detector, token, port, allowed_hosts):
             raise ValueError("limit must be 1–500")
         return get(camera_id).recent(limit)
 
-    return BearerApp(mcp.streamable_http_app(), token, cameras)
+    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts)
 
 
 def main():

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Momcozy MCP — Camera dashboard</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><div><strong>Momcozy MCP</strong><span>Local camera dashboard</span></div></div>
+    <div class="top-actions"><span id="connection" class="pill neutral">Locked</span><button id="logout" class="quiet" hidden>Lock dashboard</button></div>
+  </header>
+  <main>
+    <section id="login" class="login card" aria-labelledby="login-title">
+      <div class="lock-icon" aria-hidden="true">◈</div>
+      <h1 id="login-title">Unlock your cameras</h1>
+      <p>Enter your local API token to access camera snapshots and detection history.</p>
+      <form id="login-form">
+        <label for="token">API token</label>
+        <input type="password" id="token" autocomplete="off" spellcheck="false" required minlength="32" placeholder="Paste your API token">
+        <button id="unlock" class="primary" type="submit">Unlock dashboard</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+      <p class="muted small">The token stays in this tab's memory. Photos are not saved by the dashboard.</p>
+    </section>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="sidebar">
+        <h2>Cameras</h2>
+        <div id="camera-list" class="camera-list"></div>
+        <p id="connection-note" class="small muted" role="status"></p>
+      </aside>
+      <section class="content">
+        <div class="section-header">
+          <div><p class="eyebrow">Camera</p><h1 id="camera-title">—</h1></div>
+          <span id="camera-ready" class="pill neutral">Unknown</span>
+        </div>
+        <div class="metrics">
+          <div class="card metric"><span>Resolution</span><strong id="resolution">—</strong><small id="codec">—</small></div>
+          <div class="card metric"><span>Frame rate</span><strong id="fps">—</strong><small>FPS</small></div>
+          <div class="card metric"><span>Last detection</span><strong id="people">—</strong><small id="last-detection">No result yet</small></div>
+        </div>
+        <section class="card preview" aria-labelledby="preview-title">
+          <div class="card-header"><div><h2 id="preview-title">Camera snapshot</h2><p id="snapshot-time" class="muted small">Request a fresh image from the camera.</p></div><button id="snapshot" class="primary">Refresh snapshot</button></div>
+          <div id="preview-area" class="preview-area">
+            <img id="photo" alt="Latest requested camera snapshot" hidden>
+            <div id="preview-placeholder" class="placeholder"><div class="camera-symbol" aria-hidden="true"></div><p>No snapshot requested</p></div>
+          </div>
+          <div class="card-footer"><label class="check"><input type="checkbox" id="auto"> Refresh every 15 seconds</label><span class="small muted">Snapshot preview, not continuous video</span></div>
+          <p id="snapshot-error" class="error" role="status"></p>
+        </section>
+        <section class="card events" aria-labelledby="events-title">
+          <div class="card-header"><div><h2 id="events-title">Person detections</h2><p class="small muted">Recent local inference results</p></div><button id="detect" class="quiet">Detect now</button></div>
+          <p id="detect-error" class="error" role="status"></p>
+          <div class="table-wrap"><table><thead><tr><th>Time</th><th>Result</th><th>Confidence</th></tr></thead><tbody id="history"></tbody></table></div>
+          <p id="empty-history" class="muted empty">No detection history yet.</p>
+        </section>
+        <p class="notice">General person detection is not validated for infants, sleep safety, breathing, or medical decisions. Keep your regular baby monitor available.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

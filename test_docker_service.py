@@ -126,5 +126,56 @@ class HTTPTests(unittest.TestCase):
             self.assertGreaterEqual(badhost.status_code, 400)
 
 
+class DashboardTests(unittest.TestCase):
+    def test_public_shell_and_authenticated_data(self):
+        camera = Mock()
+        camera.status.return_value = {"camera_id": "test", "ready": True}
+        camera.snapshot.return_value = b"\xff\xd8\xff\xd9"
+        camera.recent.return_value = [{"person_count": 1, "detections": [{"confidence": 0.7}]}]
+        camera.detect.return_value = {"person_count": 1}
+        token = b"x" * 43
+        auth = {"Authorization": "Bearer " + token.decode()}
+        app = d.make_app({"test": camera}, d.Detector("/nonexistent"), token, 8080, [])
+        with TestClient(app, base_url="http://127.0.0.1:8080") as client:
+            for path in ("/", "/dashboard.js", "/dashboard.css"):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertIn("frame-ancestors 'none'", response.headers["content-security-policy"])
+                self.assertNotIn(token, response.content)
+            self.assertEqual(client.get("/api/cameras").status_code, 401)
+            self.assertEqual(client.get("/api/cameras/test/snapshot").status_code, 401)
+            self.assertEqual(client.get("/api/cameras/test/detections").status_code, 401)
+            self.assertEqual(client.post("/api/cameras/test/detect").status_code, 401)
+            camera.snapshot.assert_not_called()
+            camera.detect.assert_not_called()
+            self.assertEqual(client.get("/api/cameras", headers=auth).json(),
+                             [{"camera_id": "test", "ready": True}])
+            r = client.get("/api/cameras/test/snapshot", headers=auth)
+            self.assertEqual(r.headers["content-type"], "image/jpeg")
+            self.assertEqual(r.headers["cache-control"], "no-store")
+            self.assertEqual(r.content, camera.snapshot.return_value)
+            self.assertEqual(client.get("/api/cameras/test/detections", headers=auth).json(), camera.recent.return_value)
+            camera.recent.assert_called_with(50)
+            self.assertEqual(client.post("/api/cameras/test/detect", headers=auth | {"Origin":"http://127.0.0.1:8080"}).json(), camera.detect.return_value)
+            self.assertEqual(client.get("/api/cameras/test/detect", headers=auth).status_code, 405)
+            self.assertEqual(client.get("/api/cameras/unknown/snapshot", headers=auth).status_code, 404)
+            self.assertEqual(client.get("/api/cameras", headers=auth | {"Origin":"https://evil.example"}).status_code, 421)
+            self.assertEqual(client.get("http://evil.example/api/cameras", headers=auth).status_code, 421)
+            self.assertEqual(client.get("http://evil.example/").status_code, 421)
+            camera.snapshot.side_effect = RuntimeError("private error details")
+            r = client.get("/api/cameras/test/snapshot", headers=auth)
+            self.assertEqual(r.status_code, 503)
+            self.assertNotIn("private error details", r.text)
+
+    def test_explicit_remote_host(self):
+        token = b"x" * 43
+        app = d.make_app({}, d.Detector("/nonexistent"), token, 8080, ["monitor.example:443"])
+        with TestClient(app, base_url="https://monitor.example:443") as client:
+            auth = {"Authorization": "Bearer " + token.decode(), "Host": "monitor.example:443"}
+            self.assertEqual(client.get("/", headers={"Host": "monitor.example:443"}).status_code, 200)
+            self.assertEqual(client.get("/api/cameras", headers=auth).status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

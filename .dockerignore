@@ -11,3 +11,8 @@
 !research/prepare_lan_repair.py
 !docker_service.py
 !test_docker_service.py
+
+!dashboard/
+!dashboard/index.html
+!dashboard/dashboard.css
+!dashboard/dashboard.js
