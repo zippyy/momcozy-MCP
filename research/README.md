@@ -38,3 +38,7 @@ After running the tail probe, drop the experimental module replacement (`cd lan;
 ## Next investigation
 
 Determine whether the official app and the local Go library negotiate different Tuya transports or fragment formats. Investigate the upstream sender/transport contract rather than decoding a shortened NAL as though it were complete. The native bridge is the temporary working implementation, not an emulator-free solution.
+
+## Short KCP record follow-up
+
+Wire profiling showed the native app and the Go LAN connection both receive KCP conversation 1 data records of 1328 and 32 bytes in equal counts, each with fragment index zero. This does not yet establish what the 32-byte records contain. The new `short_packet_probe.py` correlates adjacent short records with missing bytes in the native-vs-Go comparison. Use `--prepare --bridge-dir /path/to/lan` (the default targets the earlier local test directory). The probe logs small raw/decrypted records locally; use umask 077 and never commit or upload that log. It does not repair or change playback. Synthetic correlation and patch-generation tests pass; validate compilation and live correlation on the test Mac.
