@@ -30,6 +30,7 @@
       <aside class="sidebar">
         <h2>Cameras</h2>
         <div id="camera-list" class="camera-list"></div>
+        <a href="#vpn-panel" class="vpn-nav">Network &amp; VPN</a>
         <p id="connection-note" class="small muted" role="status"></p>
       </aside>
       <section class="content">
@@ -94,6 +95,48 @@
           <p id="llm-result-meta" class="small muted"></p>
           <p id="llm-error" class="error" role="status"></p>
           <p class="small muted">Provider requests may incur charges. Observations do not establish safety or absence.</p>
+        </section>
+        <section class="card events" id="vpn-panel" aria-labelledby="vpn-title">
+          <div class="card-header"><div><h2 id="vpn-title">Network &amp; VPN</h2><p class="small muted">Remote camera routes and private dashboard / MCP access</p></div><button id="vpn-refresh" type="button" class="quiet">Refresh</button></div>
+          <div class="vpn-body">
+            <form id="vpn-admin-form" class="vpn-inline">
+              <label>VPN admin token<input id="vpn-admin" type="password" autocomplete="off" spellcheck="false" placeholder="Paste VPN admin token" required></label>
+              <button type="submit" class="quiet">Unlock VPN settings</button>
+            </form>
+            <p id="vpn-admin-note" class="small muted">Read-only until unlocked. Find the token in data/vpn-admin-token on the Docker host.</p>
+            <div class="vpn-providers">
+              <div class="vpn-provider">
+                <div class="vpn-heading"><h3>Tailscale</h3><span id="ts-state" class="pill neutral">Loading</span></div>
+                <p id="ts-addresses" class="small muted"></p>
+                <div id="ts-controls" hidden>
+                  <div class="vpn-inline"><button id="ts-connect" class="primary" type="button">Connect / authorize</button><button id="ts-disconnect" class="quiet" type="button">Log out</button></div>
+                  <label class="check"><input id="ts-routes" type="checkbox"> Accept approved subnet routes</label>
+                  <a id="ts-auth" target="_blank" rel="noopener noreferrer" hidden>Authorize in Tailscale</a>
+                </div>
+                <p id="ts-note" class="small muted"></p>
+              </div>
+              <div class="vpn-provider">
+                <div class="vpn-heading"><h3>ZeroTier</h3><span id="zt-state" class="pill neutral">Loading</span></div>
+                <p id="zt-addresses" class="small muted"></p>
+                <div id="zt-controls" hidden>
+                  <form id="zt-join" class="vpn-inline"><label>Network ID<input id="zt-network" type="text" minlength="16" maxlength="16" pattern="[0-9a-fA-F]{16}" spellcheck="false" placeholder="16-digit network ID" required></label><button class="primary" type="submit">Join</button></form>
+                  <div id="zt-networks"></div>
+                </div>
+                <p id="zt-note" class="small muted"></p>
+              </div>
+            </div>
+            <div class="vpn-subsection"><h3>Dashboard &amp; MCP access</h3>
+              <p class="small muted">Choose assigned VPN addresses. Only the authenticated application port is exposed; raw camera feeds stay local.</p>
+              <div id="vpn-access-list"></div>
+              <button id="vpn-save" type="button" class="primary" disabled>Save access settings</button>
+              <p id="vpn-access-note" class="small muted"></p>
+            </div>
+            <div class="vpn-subsection"><h3>Remote camera route test</h3>
+              <div class="vpn-inline"><label>Camera<select id="vpn-camera"></select></label><button id="vpn-route" type="button" class="quiet">Test route</button></div>
+              <p id="vpn-route-result" class="small muted" role="status">Checks route selection and TCP 6668. Video/UDP requires a working live stream.</p>
+            </div>
+            <p id="vpn-error" class="error" role="status"></p>
+          </div>
         </section>
         <p class="notice">General person detection is not validated for infants, sleep safety, breathing, or medical decisions. Keep your regular baby monitor available.</p>
       </section>

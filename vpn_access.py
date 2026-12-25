@@ -136,12 +136,18 @@ async def pump(reader, writer):
 class Relay:
     def __init__(self, port, limit=32):
         self.port, self.limit, self.active = port, limit, 0
+        self.clients = set()
+
+    def close_clients(self):
+        for writer in list(self.clients):
+            writer.close()
 
     async def handle(self, reader, writer):
         if self.active >= self.limit:
             writer.close()
             return
         self.active += 1
+        self.clients.add(writer)
         upstream = None
         tasks = []
         try:
@@ -160,15 +166,17 @@ class Relay:
             for stream in (upstream, writer):
                 if stream:
                     stream.close()
+            self.clients.discard(writer)
             self.active -= 1
 
 
-async def serve_ip(ip, port, relay):
+async def serve_ip(ip, port, relay, changed=lambda active: None):
     while True:
         server = None
         try:
             sock = overlay_listener(ip, port)
             server = await asyncio.start_server(relay.handle, sock=sock)
+            changed(True)
             LOG.info("VPN-only API listener active at %s:%d", ip, port)
             iface = overlay_interface(ip)
             while True:
@@ -178,6 +186,8 @@ async def serve_ip(ip, port, relay):
         except OSError:
             LOG.warning("VPN listener not available at %s; retrying", ip)
         finally:
+            changed(False)
+            relay.close_clients()
             if server:
                 server.close()
                 await server.wait_closed()
@@ -185,8 +195,7 @@ async def serve_ip(ip, port, relay):
 
 
 async def serve(ips, port):
-    relay = Relay(port)
-    await asyncio.gather(*(serve_ip(ip, port, relay) for ip in ips))
+    await asyncio.gather(*(serve_ip(ip, port, Relay(port)) for ip in ips))
 
 
 def main():

@@ -1,0 +1,4 @@
+*
+!Dockerfile
+!Dockerfile.tailscale
+!vpn_agent.py

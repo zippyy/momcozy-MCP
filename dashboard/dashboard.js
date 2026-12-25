@@ -34,12 +34,13 @@ function lock(message = "") {
   $("workspace").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("token").value = ""; text("login-error", message);
   $("camera-list").replaceChildren(); $("history").replaceChildren(); clearActivity();
-  clearPhoto(); resetRegion(); resetLLM(); pill("connection", "Locked", "neutral");
+  clearPhoto(); resetRegion(); resetLLM(); resetVPN(); pill("connection", "Locked", "neutral");
   $("token").focus();
 }
-async function api(path, method = "GET", image = false, body = undefined) {
+async function api(path, method = "GET", image = false, body = undefined, vpn = false) {
   const key = token, activeSession = session, signal = controller.signal;
   const headers = {Authorization:"Bearer " + key};
+  if (vpn && vpnAdmin) headers["X-Momcozy-VPN-Admin"] = vpnAdmin;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {method, headers, body:body === undefined ? undefined : JSON.stringify(body), cache:"no-store", credentials:"omit", signal});
   if (activeSession !== session) throw new Error("Session ended");
@@ -47,7 +48,14 @@ async function api(path, method = "GET", image = false, body = undefined) {
     lock("Invalid or expired token.");
     throw new Error("Authorization required");
   }
-  if (!response.ok) throw new Error(response.status === 503 ? "Camera data unavailable" : "Request failed");
+  if (!response.ok) {
+    if (vpn) {
+      let error = "VPN request failed";
+      try { error = (await response.json()).error || error; } catch {}
+      throw new Error(error);
+    }
+    throw new Error(response.status === 503 ? "Camera data unavailable" : "Request failed");
+  }
   if (image) {
     if (!response.headers.get("content-type")?.startsWith("image/jpeg")) throw new Error("Invalid snapshot");
     return await response.blob();
@@ -347,7 +355,7 @@ $("login-form").addEventListener("submit", async e => {
     $("login").hidden = true; $("workspace").hidden = false; $("logout").hidden = false;
     pill("connection","Connected","ready");
     choose(cameras[0]?.camera_id || "");
-    showStatus(); statusTimer = setTimeout(refreshStatus, 8000);
+    showStatus(); refreshVPN(); statusTimer = setTimeout(refreshStatus, 8000);
   } catch {
     if (current === session) lock("Could not connect to the dashboard. Check the service and token.");
   } finally {
@@ -438,3 +446,126 @@ async function runLLM() {
 for (const id of ["llm-profile","llm-mode"]) $(id).addEventListener("change",()=>{$("llm-confirm").checked=false;llmControls();});
 $("llm-confirm").addEventListener("change",llmControls);
 $("llm-run").addEventListener("click",runLLM);
+
+let vpnAdmin = "", vpnData = null, vpnBusy = false;
+function resetVPN() {
+  vpnAdmin = ""; vpnData = null; vpnBusy = false;
+  $("vpn-admin").value = ""; $("zt-network").value = "";
+  $("vpn-admin-form").hidden = false; $("ts-controls").hidden = $("zt-controls").hidden = true;
+  $("ts-auth").hidden = true; $("ts-auth").removeAttribute("href");
+  $("zt-networks").replaceChildren(); $("vpn-access-list").replaceChildren(); $("vpn-camera").replaceChildren();
+  $("vpn-save").disabled = true;
+  for (const id of ["ts-addresses","zt-addresses","ts-note","zt-note","vpn-access-note","vpn-error","vpn-route-result"]) text(id,"");
+}
+function vpnButton(label, callback, enabled=true) {
+  const b=document.createElement("button"); b.type="button"; b.className="quiet"; b.textContent=label;
+  b.disabled=!enabled; b.addEventListener("click",callback); return b;
+}
+function vpnText(tag, value, cls="") {
+  const e=document.createElement(tag); e.textContent=value; e.className=cls; return e;
+}
+function renderVPN(info) {
+  vpnData=info;
+  if (!info.admin) vpnAdmin="";
+  $("vpn-admin-form").hidden=info.admin || !info.admin_available;
+  text("vpn-admin-note", info.admin ? "VPN settings unlocked for this tab." : info.admin_available ? "Read-only until unlocked. Find the token in data/vpn-admin-token on the Docker host." : "VPN admin token unavailable; check data folder permissions.");
+  const ts=info.providers.tailscale, zt=info.providers.zerotier;
+  for (const [p, label, id] of [[ts,"tailscale","ts"],[zt,"zerotier","zt"]]) {
+    const ready=["Running","Online","Native / detected"].includes(p.state);
+    pill(id+"-state",p.state || "Unknown",ready?"ready":"neutral");
+    text(id+"-addresses",info.addresses.filter(a=>a.provider===label).map(a=>a.ip).join(", ") || "No assigned VPN IPv4");
+    $(id+"-controls").hidden=!p.managed || !info.admin;
+    text(id+"-note",p.managed ? (label==="zerotier" ? "Authorize new nodes in your ZeroTier controller." : "Authorize this node and approve subnet routes in your tailnet.") : ready ? "Native client: manage membership on the host." : "Start the "+label+" Compose profile to enable setup here.");
+  }
+  $("ts-connect").disabled=ts.state==="Running";
+  $("ts-disconnect").disabled=!["Running","NeedsLogin","NeedsMachineAuth","Stopped"].includes(ts.state);
+  $("ts-routes").checked=ts.accept_routes===true;
+  $("ts-routes").disabled=ts.state!=="Running";
+  $("ts-auth").hidden=true; $("ts-auth").removeAttribute("href");
+  if (info.admin && ts.auth_url) {
+    try {
+      const url=new URL(ts.auth_url);
+      if (url.protocol==="https:" && url.host==="login.tailscale.com" && !url.username && !url.password) {
+        $("ts-auth").href=url.href; $("ts-auth").hidden=false;
+      }
+    } catch {}
+  }
+  $("zt-networks").replaceChildren();
+  if (zt.node_id) $("zt-networks").append(vpnText("p","Node: "+zt.node_id,"small muted"));
+  for (const n of zt.networks || []) {
+    const row=document.createElement("div"); row.className="vpn-net-row";
+    const detail=document.createElement("div");
+    detail.append(vpnText("strong",n.name || n.id),vpnText("span",n.id+" · "+(n.state || "Unknown"),"small"),
+      vpnText("span",(n.addresses || []).join(", ") || "Awaiting address","small"));
+    const route=document.createElement("label"); route.className="check";
+    const check=document.createElement("input"); check.type="checkbox"; check.checked=n.accept_routes===true || n.accept_routes===1;
+    check.addEventListener("change",()=>vpnAction("zerotier","routes",{network:n.id,enabled:check.checked}));
+    route.append(check,document.createTextNode("Accept managed routes"));
+    row.append(detail,route,vpnButton("Leave",()=>{if(confirm("Leave this network? Remote cameras and dashboard access may disconnect.")) vpnAction("zerotier","leave",{network:n.id});}));
+    $("zt-networks").append(row);
+  }
+  const list=$("vpn-access-list"); list.replaceChildren();
+  const addresses=new Map(info.addresses.map(a=>[a.ip,a.provider]));
+  for (const ip of info.selected) if(!addresses.has(ip)) addresses.set(ip,"Unavailable");
+  for (const [ip,provider] of addresses) {
+    const row=document.createElement("label"); row.className="vpn-address-row";
+    const input=document.createElement("input"); input.type="checkbox"; input.value=ip; input.checked=info.selected.includes(ip);
+    input.disabled=!info.admin || !info.editable;
+    const detail=document.createElement("div");
+    detail.append(vpnText("strong",ip+" · "+provider),
+      vpnText("span",info.active.includes(ip)?"Listening":info.legacy&&input.checked?"Legacy relay configured":input.checked?"Waiting for listener":"Not exposed","small"));
+    if (input.checked) detail.append(vpnText("span","http://"+ip+":"+info.port+"/ · /mcp","small"));
+    row.append(input,detail); list.append(row);
+  }
+  if (!addresses.size) list.append(vpnText("p","No VPN IPv4 addresses found. Connect a VPN first.","small muted"));
+  $("vpn-save").disabled=!info.admin || !info.editable || !addresses.size;
+  text("vpn-access-note",info.legacy ? "Legacy MOMCOZY_VPN_IPS is set. Remove it and stop the vpn-dashboard profile before managing access here." : !info.editable ? "Dashboard-controlled listeners require MOMCOZY_BIND=127.0.0.1." : "Settings persist after restart. A removed address can disconnect your current session.");
+  const old=$("vpn-camera").value;
+  $("vpn-camera").replaceChildren(...cameras.map(c=>new Option(c.camera_id,c.camera_id)));
+  if(cameras.some(c=>c.camera_id===old)) $("vpn-camera").value=old;
+  $("vpn-route").disabled=!cameras.length;
+}
+async function refreshVPN() {
+  if (!token || vpnBusy) return;
+  const current=session; vpnBusy=true; $("vpn-refresh").disabled=true;
+  try { const info=await api("/api/vpn","GET",false,undefined,true); if(current===session) renderVPN(info); }
+  catch(e) { if(current===session) text("vpn-error",e.message); }
+  finally { if(current===session){vpnBusy=false;$("vpn-refresh").disabled=false;} }
+}
+async function vpnAction(provider,action,extra={}) {
+  if (!token || !vpnData?.admin || vpnBusy) return;
+  const current=session; vpnBusy=true; text("vpn-error","Applying VPN settings…");
+  try {
+    await api("/api/vpn/action","POST",false,{provider,action,...extra},true);
+    if(current===session) text("vpn-error","Settings applied. Refresh as needed after authorization.");
+  } catch(e) { if(current===session) text("vpn-error",e.message); }
+  finally { if(current===session){vpnBusy=false;await refreshVPN();} }
+}
+$("vpn-refresh").addEventListener("click",()=>{text("vpn-error","");refreshVPN();});
+$("vpn-admin-form").addEventListener("submit",async e=>{
+  e.preventDefault(); if(vpnBusy)return;
+  vpnAdmin=$("vpn-admin").value.trim(); $("vpn-admin").value="";
+  await refreshVPN(); if(!vpnData?.admin)text("vpn-error","VPN admin token not accepted.");
+});
+$("ts-connect").addEventListener("click",()=>vpnAction("tailscale","connect"));
+$("ts-disconnect").addEventListener("click",()=>{if(confirm("Log out of Tailscale? Cameras and remote dashboard access may disconnect."))vpnAction("tailscale","disconnect");});
+$("ts-routes").addEventListener("change",()=>vpnAction("tailscale","routes",{enabled:$("ts-routes").checked}));
+$("zt-join").addEventListener("submit",e=>{e.preventDefault();const network=$("zt-network").value.trim();$("zt-network").value="";vpnAction("zerotier","join",{network});});
+$("vpn-save").addEventListener("click",async()=>{
+  if(vpnBusy||!vpnData?.admin)return;
+  const addresses=[...$("vpn-access-list").querySelectorAll("input:checked")].map(e=>e.value);
+  if(vpnData.selected.some(ip=>!addresses.includes(ip))&&!confirm("Remove selected VPN access? This may disconnect your current dashboard."))return;
+  const current=session; vpnBusy=true;
+  try { await api("/api/vpn/access","POST",false,{addresses},true); if(current===session)text("vpn-error","Saved. Allow up to five seconds for listeners to start."); }
+  catch(e){if(current===session)text("vpn-error",e.message);}
+  finally{if(current===session){vpnBusy=false;refreshVPN();}}
+});
+$("vpn-route").addEventListener("click",async()=>{
+  if(vpnBusy||!$("vpn-camera").value)return;
+  const current=session;vpnBusy=true;text("vpn-route-result","Testing route…");
+  try {
+    const r=await api("/api/vpn/route","POST",false,{camera_id:$("vpn-camera").value},true);
+    if(current===session)text("vpn-route-result",r.destination+" via "+(r.interface||"unknown interface")+" ("+r.network+") · Source: "+(r.source||"unknown")+" · TCP 6668 "+(r.tcp_6668?"reachable":"unreachable")+". UDP media not verified.");
+  }catch(e){if(current===session)text("vpn-route-result",e.message);}
+  finally{if(current===session)vpnBusy=false;}
+});

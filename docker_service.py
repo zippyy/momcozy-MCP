@@ -29,6 +29,7 @@ import camera_events as ce
 from llm_inference import LLMService, LLMError, parse_settings as llm_settings
 from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
 from vpn_access import vpn_hosts, route_check
+from vpn_panel import VPNPanel
 
 LOG = logging.getLogger("momcozy")
 CONFIG = Path("/config")
@@ -347,8 +348,9 @@ DASHBOARD_FILES = {
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None):
         self.llm = llm
+        self.vpn = vpn
         self.inner = inner
         self.token = token
         self.cameras = cameras
@@ -381,6 +383,53 @@ class BearerApp:
             return False
         scheme, _, value = values[0].partition(b" ")
         return scheme.lower() == b"bearer" and hmac.compare_digest(value, self.token)
+
+    async def vpn_api(self, scope, path, method, receive):
+        def reply(data, code=200):
+            return JSONResponse(data, status_code=code, headers=DASHBOARD_HEADERS)
+        if self.vpn is None:
+            return reply({"error": "VPN panel unavailable"}, 503)
+        admin = self.vpn.admin(scope)
+        if path == "/api/vpn" and method == "GET":
+            return reply(await self.vpn.status(admin))
+        if path not in ("/api/vpn/action", "/api/vpn/access", "/api/vpn/route") or method != "POST":
+            return reply({"error": "Unknown VPN action"}, 404)
+        if path != "/api/vpn/route" and not admin:
+            return reply({"error": "VPN admin token required"}, 403)
+        try:
+            body = bytearray()
+            while True:
+                message = await receive()
+                if message["type"] != "http.request":
+                    raise ValueError("Request interrupted")
+                body.extend(message.get("body", b""))
+                if len(body) > 2048:
+                    return reply({"error": "Request too large"}, 413)
+                if not message.get("more_body"):
+                    break
+            raw = json.loads(body)
+            if not isinstance(raw, dict):
+                raise ValueError("Invalid request")
+            if path == "/api/vpn/route":
+                cid = raw.get("camera_id")
+                if set(raw) != {"camera_id"} or not isinstance(cid, str) or cid not in self.cameras:
+                    raise ValueError("Select a configured camera")
+                return reply(await run_in_threadpool(route_check, self.cameras[cid].cfg.ip))
+            if path == "/api/vpn/access":
+                if set(raw) != {"addresses"}:
+                    raise ValueError("Invalid request")
+                await self.vpn.save(raw["addresses"])
+                return reply({"saved": True})
+            provider = raw.pop("provider", None)
+            if not isinstance(provider, str) or provider not in ("tailscale", "zerotier"):
+                raise ValueError("Unknown VPN provider")
+            if raw.get("action") not in ("connect", "disconnect", "join", "leave", "routes"):
+                raise ValueError("Invalid VPN action")
+            return reply(await self.vpn.request(provider, raw))
+        except (ValueError, UnicodeError):
+            return reply({"error": "Invalid VPN request or address; check settings"}, 400)
+        except (RuntimeError, OSError):
+            return reply({"error": "VPN command or persistence failed; check the managed client"}, 503)
 
     async def dashboard_api(self, path, method, receive):
         if path == "/api/cameras" and method == "GET":
@@ -470,7 +519,13 @@ class BearerApp:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
-            return await self.inner(scope, receive, send)
+            if self.vpn:
+                self.vpn.start()
+            try:
+                return await self.inner(scope, receive, send)
+            finally:
+                if self.vpn:
+                    await self.vpn.stop()
         if scope["type"] != "http":
             await send({"type": "websocket.close", "code": 1008})
             return
@@ -489,14 +544,16 @@ class BearerApp:
             return await JSONResponse({"error": "Unauthorized"}, status_code=401,
                                       headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})(scope, receive, send)
         if path.startswith("/api/"):
-            response = await self.dashboard_api(path, method, receive)
+            response = (await self.vpn_api(scope, path, method, receive)
+                        if path == "/api/vpn" or path.startswith("/api/vpn/")
+                        else await self.dashboard_api(path, method, receive))
             return await response(scope, receive, send)
         if path == "/healthz" and method == "GET":
             return await JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})(scope, receive, send)
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -569,7 +626,18 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
             get(camera_id)
             return llm.info(camera_id)
 
-    return BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm)
+    app = BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm, vpn)
+    if vpn:
+        original_hosts = set(app.allowed_hosts)
+        live_security = mcp.settings.transport_security
+        original_security_hosts = list(live_security.allowed_hosts)
+        def update_hosts(ips):
+            extra = vpn_hosts(",".join(ips), port)
+            app.allowed_hosts = original_hosts | set(extra)
+            live_security.allowed_hosts = original_security_hosts + extra
+        vpn.update_hosts = update_hosts
+        update_hosts(vpn.desired)
+    return app
 
 
 def main():
@@ -668,7 +736,12 @@ def main():
                 LOG.info("Optional BYOK inference enabled")
     except Exception:
         LOG.warning("Invalid private LLM configuration; BYOK disabled, local monitoring continues")
-    app = make_app(cameras, detector, token, port, hosts, activity, regions, llm)
+    try:
+        vpn = VPNPanel("/data", port, bind, os.getenv("MOMCOZY_VPN_IPS", ""))
+    except (OSError, ValueError):
+        vpn = None
+        LOG.warning("VPN panel unavailable; check data permissions and legacy VPN settings")
+    app = make_app(cameras, detector, token, port, hosts, activity, regions, llm, vpn)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:

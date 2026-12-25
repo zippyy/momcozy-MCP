@@ -21,6 +21,8 @@ services:
     volumes:
       - ./config:/config:ro
       - ./data:/data
+      - tailscale-control:/run/momcozy-tailscale:ro
+      - zerotier-control:/run/momcozy-zerotier:ro
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -39,17 +41,20 @@ services:
   # Do not start duplicate clients if the VM already runs the native agents.
   tailscale:
     profiles: ["tailscale"]
-    image: tailscale/tailscale:latest
+    build:
+      context: ./vpn
+      dockerfile: Dockerfile.tailscale
+    image: momcozy-tailscale:local
     network_mode: host
     init: true
     restart: unless-stopped
-    entrypoint: ["tailscaled", "--statedir=/var/lib/tailscale", "--tun=tailscale0"]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW]
     devices:
       - /dev/net/tun:/dev/net/tun
     volumes:
       - tailscale-state:/var/lib/tailscale
+      - tailscale-control:/control
     security_opt:
       - no-new-privileges:true
 
@@ -67,6 +72,7 @@ services:
       - /dev/net/tun:/dev/net/tun
     volumes:
       - zerotier-state:/var/lib/zerotier-one
+      - zerotier-control:/control
     security_opt:
       - no-new-privileges:true
 
@@ -94,3 +100,5 @@ services:
 volumes:
   tailscale-state:
   zerotier-state:
+  tailscale-control:
+  zerotier-control:

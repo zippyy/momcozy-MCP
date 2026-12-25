@@ -7,6 +7,33 @@ There are two independent uses of the overlay:
 
 Use either or both VPNs. No public port forwarding, exit node, SOCKS proxy, camera cloud stream or Tailscale Funnel is required. The raw HEVC/audio bridge remains on 127.0.0.1 only, never forwarded by the VPN dashboard relay.
 
+## Dashboard configuration (recommended)
+
+On a dedicated Linux Docker VM, launch the managed clients you want once. This requires shell access because the dashboard cannot start privileged network containers itself.
+
+```sh
+cd ~/momcozy-docker
+git pull --ff-only origin main
+docker compose --profile tailscale --profile zerotier up -d --build
+```
+
+Omit either profile if you only use one. Persist profiles in your private `.env` with `COMPOSE_PROFILES=tailscale,zerotier` if you want both on every Compose restart. An existing native client must **not** be duplicated by a managed profile.
+
+Open the local dashboard, unlock it with `config/api-token`, then select **Network & VPN** in the sidebar. The panel shows native/managed status and actual assigned overlay IPv4 addresses. Unlock VPN settings with the separate, automatically generated token:
+
+```sh
+cat data/vpn-admin-token
+```
+
+Keep this token private; it is not a Tailscale or ZeroTier key. It is held in the dashboard tab only until the dashboard is locked or closed. The regular API/MCP bearer token alone cannot change networking. Only the managed containers accept membership changes: the dashboard doesn't get Docker socket access, native daemon admin sockets, the host filesystem or VPN identity volumes. Narrow per-provider Unix control sockets support only the listed actions.
+
+- **Tailscale:** click Connect / authorize, follow the private Tailscale login link, then refresh. Accept approved subnet routes if needed. Log out revokes this managed node's session.
+- **ZeroTier:** enter the 16-digit network ID and click Join; approve the displayed node in your controller, then refresh. Managed routes can be toggled per network. Joining disables default, global and DNS acceptance. Leave removes membership.
+- **Dashboard & MCP access:** select one or both assigned VPN IPv4 addresses and save. The authenticated application starts interface-bound listeners; the private `data/vpn-access.json` persists the selected addresses. Refresh to see listener status and URLs; append `/mcp` to the dashboard address for MCP. No raw media port is exposed. A missing interface fails closed and the listener retries. Removing access or logging out can disconnect the current dashboard, so keep a local session/SSH available.
+- **Remote camera route test:** pick an existing configured camera and verify the selected interface/UDP source and TCP signalling reachability. Actual fresh frames are still required to prove remote UDP media works.
+
+For dashboard-controlled access keep `MOMCOZY_BIND=127.0.0.1`. If you previously configured `MOMCOZY_VPN_IPS` and the legacy relay, stop that relay and remove the variable from your private `.env` (preserve all other settings), then recreate the app. The panel will not override legacy settings. Existing native agents remain read-only in the panel; manage native enrollment and route policy on the host. The CLI alternatives below still work.
+
 ## 1. Choose the host
 
 The recommended installation is a dedicated Debian or Ubuntu Linux VM on Proxmox (amd64) or a bridged Linux VM on Apple Silicon (arm64). The current direct BM04 implementation needs the OS's real routing table: it opens TCP 6668, discovers the route-selected local UDP source, advertises that IP and an ephemeral port to the camera, and establishes ICE/KCP media over UDP.
@@ -96,7 +123,9 @@ docker compose exec -T momcozy python /app/vpn_access.py check 192.168.70.25 --e
 
 The diagnostic reports the selected UDP source IP/interface, TCP 6668 reachability and whether the TCP source matches. It never logs in or sends camera footage; `udp_media_verified` stays false because TCP checks cannot prove ICE/media. If the source interface is wrong, inspect the VM's actual route (`ip route get 192.168.70.25`) and remote routes/policy. A camera is working only once its authenticated dashboard/MCP status shows fresh video/keyframes and you confirm playback/decoding. Direct LAN media has been tested on the BM04; cross-site UDP media needs a real test, especially over a relayed overlay connection, at each site.
 
-## 4. Enable the remote dashboard and MCP
+## 4. Enable the remote dashboard and MCP with the legacy CLI relay (alternative)
+
+If you used the dashboard configuration above, skip this section unless you want private HTTPS via Tailscale Serve.
 
 Keep the main application listener local. For direct access via IPv4 on either overlay, use the optional VPN-only relay. It forwards only the authenticated web/API port, preserves Host, Origin and bearer headers, and binds to the specified address **and** its actual Linux VPN interface. Invalid/missing interface addresses fail closed, retrying independently of the camera service. No wildcard binding, public ports, or extra capabilities are granted to the relay.
 
@@ -135,7 +164,7 @@ On a native node use the corresponding local `tailscale serve` commands (with su
 
 Explicit profiles are opt-in and existing normal Docker commands work without VPNs. You can persist enabled profiles in the private .env (for example `COMPOSE_PROFILES=tailscale,zerotier,vpn-dashboard` for all three Docker-managed services). Do not enable a managed VPN profile if using its native agent.
 
-To stop only direct remote dashboard access:
+For dashboard-managed access, uncheck the selected addresses and save. To stop only **legacy relay** access:
 
 ```sh
 docker compose --profile vpn-dashboard stop vpn-dashboard

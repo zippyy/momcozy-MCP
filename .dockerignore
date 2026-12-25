@@ -35,3 +35,8 @@
 
 !vpn_access.py
 !test_vpn_access.py
+
+!vpn_panel.py
+!test_vpn_panel.py
+!vpn/
+!vpn/vpn_agent.py

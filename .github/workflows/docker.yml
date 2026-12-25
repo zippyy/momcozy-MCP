@@ -24,6 +24,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate all optional Compose profiles
         run: docker compose --profile tailscale --profile zerotier --profile vpn-dashboard config --quiet
+      - name: Build optional VPN agents
+        run: |
+          docker compose --profile tailscale --profile zerotier build tailscale zerotier
+          docker run --rm --entrypoint tailscale momcozy-tailscale:local version
+          docker run --rm --entrypoint /usr/sbin/zerotier-one momcozy-zerotier:local -v
       - name: Build and run embedded Go and Python tests
         run: docker build --platform linux/${{ matrix.arch }} -t momcozy-mcp:ci .
       - name: Verify executable dependencies

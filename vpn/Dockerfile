@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Official signed ZeroTier Debian packages; works on Debian amd64 and arm64.
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg python3 && \
     mkdir -p /usr/share/keyrings && \
     curl -fsSL https://download.zerotier.com/contact%40zerotier.com.gpg | \
       gpg --dearmor --output /usr/share/keyrings/zerotier.gpg && \
@@ -10,4 +10,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     rm -rf /var/lib/apt/lists/* /var/lib/zerotier-one && \
     mkdir -m 0700 /var/lib/zerotier-one
 VOLUME ["/var/lib/zerotier-one"]
-ENTRYPOINT ["/usr/sbin/zerotier-one", "/var/lib/zerotier-one"]
+COPY --chmod=0644 vpn_agent.py /app/vpn_agent.py
+ENTRYPOINT ["python3", "/app/vpn_agent.py", "zerotier"]

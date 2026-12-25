@@ -19,7 +19,7 @@ Configure DeepSeek, Gemini, OpenRouter, OpenAI/Codex API, Anthropic, Command Cod
 
 ## Optional Tailscale / ZeroTier remote access
 
-Use existing host VPN clients or opt-in Docker profiles to reach BM04 cameras on remote routed private IPv4 subnets. A separate VPN-only relay can expose the authenticated dashboard and MCP on selected Tailscale and ZeroTier interfaces without exposing the raw camera streams. Tailscale Serve can also provide private HTTPS. [VPN setup, site routing, and diagnostics](docs/vpn.md). Remote ICE/UDP streaming still needs real-camera validation at each site.
+Use existing host VPN clients or opt-in Docker profiles to reach BM04 cameras on remote routed private IPv4 subnets. The **Network & VPN** dashboard panel supports Tailscale authorization, ZeroTier network membership, subnet route controls, camera route tests and persistent per-address dashboard/MCP access. The application stays unprivileged and only exposes authenticated endpoints on selected overlay interfaces; a legacy CLI relay is also available. Tailscale Serve can also provide private HTTPS. [VPN setup, site routing, and diagnostics](docs/vpn.md). Remote ICE/UDP streaming still needs real-camera validation at each site.
 
 ## Install on Proxmox or Apple Silicon
 
