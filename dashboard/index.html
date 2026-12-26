@@ -7,6 +7,8 @@
   <title>Momcozy MCP — Camera dashboard</title>
   <link rel="stylesheet" href="/dashboard.css">
   <script defer src="/dashboard.js"></script>
+  <script defer src="/platform.js"></script>
+  <link rel="manifest" href="/manifest.webmanifest">
 </head>
 <body>
   <header class="topbar">
@@ -24,7 +26,7 @@
         <button id="unlock" class="primary" type="submit">Unlock dashboard</button>
         <p id="login-error" class="error" role="alert"></p>
       </form>
-      <p class="muted small">The token stays in this tab's memory. Timelapses are saved locally only when explicitly started.</p>
+      <p class="muted small">The token stays in this tab's memory. Recording and cloud verification are disabled by default.</p>
     </section>
     <div id="workspace" class="workspace" hidden>
       <aside class="sidebar">
@@ -39,6 +41,8 @@
           <button type="button" data-view="overview" aria-pressed="true">Overview</button>
           <button type="button" data-view="live" aria-pressed="false">Live view</button>
           <button type="button" data-view="timelapse" aria-pressed="false">Timelapse</button>
+          <button type="button" data-view="recordings" aria-pressed="false">Recordings</button>
+          <button type="button" data-view="settings" aria-pressed="false">Settings</button>
           <button type="button" data-view="enrollment" aria-pressed="false">Add camera</button>
         </nav>
         <section class="card manage-access" id="manage-access" hidden>
@@ -163,9 +167,13 @@
         </div>
         <section id="live-view" hidden aria-labelledby="live-title">
           <div class="view-heading">
-            <div><h1 id="live-title">Live view</h1><p class="muted">All cameras • video only, up to 6 frames/sec</p></div>
+            <div><h1 id="live-title">Live view</h1><p class="muted">Multi-camera preview • open full-quality video for smooth playback and audio</p></div>
             <button id="live-pause" type="button" class="quiet">Pause all</button>
           </div>
+          <section class="card" id="hq-player" hidden>
+            <div class="media-actions"><h2 id="hq-title">Full-quality live</h2><button id="hq-fullscreen" class="quiet" type="button">Fullscreen</button><button id="hq-pip" class="quiet" type="button">Picture in picture</button><button id="hq-stop" class="quiet" type="button">Close</button></div>
+            <video id="hq-video" controls playsinline muted></video><p id="hq-status" class="small muted" role="status"></p>
+          </section>
           <div id="live-grid" class="live-grid"></div>
           <p id="live-empty" class="muted" hidden>No cameras yet. Add a camera to start viewing.</p>
         </section>
@@ -198,6 +206,42 @@
             <div class="media-actions"><h2>Playback</h2><a id="timelapse-download" class="quiet" download>Download MP4</a><button id="timelapse-close" type="button" class="quiet">Close</button></div>
             <video id="timelapse-video" controls playsinline preload="metadata"></video>
           </section>
+        </section>
+        <section id="recordings-view" hidden>
+          <div class="view-heading"><div><h1>Recordings</h1><p id="clips-camera" class="muted"></p></div><button id="clips-refresh" class="quiet">Refresh</button></div>
+          <section class="card"><h2>Recording policy</h2><p class="small muted">Off by default. Audio is optional. Storage is capped; oldest clips are pruned.</p>
+            <form id="clip-form">
+              <div class="form-grid">
+                <label>Mode<select id="clip-mode"><option value="off">Off</option><option value="events">Event clips</option><option value="continuous">Continuous (10-second clips)</option></select></label>
+                <label class="check"><input type="checkbox" id="clip-audio"> Record audio</label>
+                <label>Pre-event seconds<input type="number" id="clip-pre" min="0" max="60" value="20" required></label>
+                <label>Post-event seconds<input type="number" id="clip-post" min="10" max="120" value="20" required></label>
+                <label>Retention hours<input type="number" id="clip-retention" min="1" max="168" value="24" required></label>
+              </div>
+              <div class="media-actions"><label class="check"><input type="checkbox" id="clip-motion" checked> Motion</label><label class="check"><input type="checkbox" id="clip-cry" checked> Cry-like audio</label><label class="check"><input type="checkbox" id="clip-person"> Person</label></div>
+              <h3>Daily timelapse</h3><div class="form-grid">
+                <label>Start time (UTC, blank disables)<input type="time" id="clip-schedule"></label>
+                <label>Interval (seconds)<input type="number" id="clip-tl-interval" min="5" max="300" value="30"></label>
+                <label>Duration (minutes)<input type="number" id="clip-tl-duration" min="1" max="1440" value="60"></label><label>Timelapse retention hours (0 = keep)<input type="number" id="clip-tl-retention" min="0" max="720" value="0"></label>
+              </div>
+              <h3>Optional event AI verification</h3>
+              <div class="form-grid"><label>Provider profile<select id="clip-verify"><option value="">Disabled</option></select></label><label>Input<select id="clip-verify-mode"><option value="metadata">Metadata</option><option value="vision">Snapshot + metadata</option></select></label></div>
+              <p class="small muted">Enabling AI verification sends selected data to your configured provider, may incur charges, and does not validate safety.</p>
+              <button id="clip-save" type="submit" class="primary" disabled>Save recording policy</button>
+            </form>
+            <p id="clip-health" class="small muted"></p><p id="clip-error" class="error" role="status"></p>
+          </section>
+          <section class="card"><div class="card-header"><h2>Clip timeline</h2><label>Filter<select id="clip-filter"><option value="">All</option><option value="event">Event</option><option value="continuous">Continuous</option></select></label></div><div class="recording-list" id="clip-list"></div><p id="clip-empty" class="small muted">No saved clips.</p></section>
+          <section class="card" id="clip-preview" hidden><div class="media-actions"><h2>Playback</h2><a id="clip-download" download class="quiet">Download</a><button type="button" id="clip-close" class="quiet">Close</button></div><video id="clip-video" controls playsinline></video></section>
+        </section>
+        <section id="settings-view" hidden>
+          <div class="view-heading"><h1>Camera &amp; system settings</h1><button id="platform-refresh" class="quiet">Refresh</button></div>
+          <section class="card"><h2>Temperature &amp; camera controls</h2><p class="muted" id="telemetry-state"></p><div class="metrics"><div class="metric"><span>Reported temperature</span><strong id="temp-value">—</strong><small id="temp-time">Not available</small></div></div><div id="ptz-actions" class="media-actions"></div><div id="night-actions" class="media-actions"></div><p class="small muted">Controls appear only if an authorized Tuya project reports supported capabilities and the administrator enables them. Movement is a short pulse followed by stop.</p><p id="control-status" role="status" class="small"></p><details><summary>Temperature history</summary><div class="table-wrap"><table><thead><tr><th>Retrieved</th><th>°F</th><th>°C</th></tr></thead><tbody id="temp-history"></tbody></table></div></details></section>
+          <section class="card"><h2>Camera enrollment settings</h2><p class="small muted">Edit or disable a camera without deleting its credentials or history. Restart the service to apply.</p><form id="inventory-form">
+            <div class="form-grid"><label>Camera<select id="inventory-id"></select></label><label>Display name<input id="inventory-label" maxlength="60"></label><label>Private IP<input id="inventory-ip" required></label><label>Person interval (seconds, 0 = on demand)<input type="number" id="inventory-interval" min="0" max="3600" required></label><label>Person confidence<input type="number" id="inventory-person" min=".05" max=".9" step=".01" required></label><label>Motion changed fraction<input type="number" id="inventory-motion-threshold" min=".005" max=".5" step=".001" required></label><label>Cry confidence<input type="number" id="inventory-cry-confidence" min=".05" max=".99" step=".01" required></label></div>
+            <div class="media-actions"><label class="check"><input type="checkbox" id="inventory-enabled"> Enabled</label><label class="check"><input type="checkbox" id="inventory-motion"> Motion</label><label class="check"><input type="checkbox" id="inventory-cry"> Cry-like audio</label></div><button type="submit" id="inventory-save" class="primary" disabled>Save for next restart</button>
+          </form><p id="inventory-status" class="small muted" role="status"></p></section>
+          <section class="card"><h2>Host resources</h2><p id="host-status" class="muted"></p><p class="small muted">Back up the private config and data volumes from the Docker host. Do not upload them to GitHub.</p></section>
         </section>
         <section id="enrollment-view" hidden aria-labelledby="enrollment-title">
           <div class="view-heading"><div><h1 id="enrollment-title">Add a camera</h1><p class="muted">Connect another authorized BM04 on your LAN or VPN.</p></div><span id="enrollment-count" class="pill neutral"></span></div>

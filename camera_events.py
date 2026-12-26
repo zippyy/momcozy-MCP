@@ -156,6 +156,7 @@ class Activity:
     def __init__(self, cameras, flags, db, mqtt=None, push=None):
         self.db, self.flags, self.mqtt, self.push = db, flags, mqtt, push
         self.lock = threading.Lock()
+        self.on_transition = None
         self.states = {}
         self.freshness = {}
         self.observations = {}
@@ -223,6 +224,11 @@ class Activity:
                         LOG.warning("MQTT publication failed")
                 if active is True and old["active"] is not True and self.push:
                     self.push.submit(event)
+                if active is True and old["active"] is not True and self.on_transition:
+                    try:
+                        self.on_transition(event)
+                    except Exception:
+                        LOG.warning("Recording event queue unavailable")
 
     def current(self, camera=None):
         with self.lock:
@@ -519,6 +525,22 @@ class MQTT:
         if active is not None:
             self.client.publish(topic+"/state","ON" if active else "OFF",qos=1,retain=True)
         self.client.publish(topic+"/availability","online" if active is not None else "offline",qos=1,retain=True)
+
+    def publish_temperature(self, camera, sample):
+        if not self.client.is_connected():
+            return
+        topic = f"{self.root}/{camera}/temperature"
+        ident = f"momcozy_{self.cfg['instance']}_{camera}_temperature"
+        payload = dict(name="Reported temperature",unique_id=ident,state_topic=topic+"/state",
+                       unit_of_measurement="°C",device_class="temperature",state_class="measurement",
+                       expire_after=180, availability=[{"topic":self.available},{"topic":topic+"/availability"}],
+                       availability_mode="all",device={"identifiers":[f"momcozy_{self.cfg['instance']}_{camera}"],
+                       "name":camera,"manufacturer":"Momcozy","model":"BM04"})
+        self.client.publish(self.cfg["prefix"]+"/sensor/"+ident+"/config",json.dumps(payload),qos=1,retain=True)
+        if sample is not None:
+            # Do not retain samples across reconnects; no false current state.
+            self.client.publish(topic+"/state",str(sample["celsius"]),qos=1,retain=False)
+        self.client.publish(topic+"/availability","online" if sample is not None else "offline",qos=1,retain=True)
 
     def on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:

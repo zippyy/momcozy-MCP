@@ -30,6 +30,10 @@ from llm_inference import LLMService, LLMError, parse_settings as llm_settings
 from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
 from vpn_access import vpn_hosts, route_check
 from vpn_panel import VPNPanel
+from camera_streams import LiveStreams
+from camera_recordings import Recordings
+from camera_telemetry import Telemetry, CloudError
+from camera_inventory import Inventory
 from camera_media import (Timelapses, Discovery, private_dir, private_json,
                           private_ipv4, validate_credentials, MAX_CAMERAS)
 
@@ -67,6 +71,7 @@ class Camera:
     motion: bool = False
     cry: bool = False
     managed: bool = False
+    label: str = ""
 
 
 def camera_from_entry(c, path, keys, index, managed=False):
@@ -126,12 +131,13 @@ def read_config(root=CONFIG, enrolled_root=None):
 
 class Enrollment:
     """Import an owner's existing credential JSON; never return or log secrets."""
-    def __init__(self, root, cameras, port, launch):
+    def __init__(self, root, cameras, port, launch, inventory=None):
         self.root = private_dir(root)
         self.cameras = cameras
         self.port = port
         self.launch = launch
         self.discovery = Discovery()
+        self.inventory = inventory
 
     def add(self, raw):
         if not isinstance(raw, dict) or set(raw) != {
@@ -142,7 +148,7 @@ class Enrollment:
         if not isinstance(name, str) or not ID.fullmatch(name):
             raise ValueError("Camera alias must be 1–40 letters, digits, underscores or dashes")
         keys = validate_credentials(raw["credentials"])
-        configs = [c.cfg for c in self.cameras.values()]
+        configs = self.inventory.all_configs() if self.inventory else [c.cfg for c in self.cameras.values()]
         if len(configs) >= MAX_CAMERAS:
             raise ValueError("Maximum eight cameras")
         used = {c.port for c in configs} | {self.port}
@@ -165,9 +171,12 @@ class Enrollment:
         entry["bridge_port"] = port
         camera = camera_from_entry(entry, path, keys, len(configs), managed=True)
         check_distinct(configs, camera, keys)
+        if self.inventory and any(c.cfg.ip == camera.ip for c in self.cameras.values()):
+            raise ValueError("Duplicate camera address")
         private_json(path, keys | {"camera": entry})
         # Keep a durable record even if the host is temporarily unable to start the bridge.
         # Startup will retry it on the next service restart.
+        if self.inventory: self.inventory.register(camera)
         self.launch(camera)
         return {"camera_id": camera.id, "ip": camera.ip, "bridge_port": camera.port}
 
@@ -263,6 +272,7 @@ class CameraRuntime:
         self.proc = None
         self.thread = None
         self.detector_thread = None
+        self.person_confidence = None
 
     def command(self):
         c = self.cfg
@@ -329,7 +339,7 @@ class CameraRuntime:
             delay = max(1, self.cfg.interval - (time.monotonic() - started))
 
     def status(self):
-        st = {"camera_id": self.cfg.id, "connected": False, "ready": False, "audio_ready": False, "state": "unavailable"}
+        st = {"camera_id": self.cfg.id, "label": self.cfg.label or self.cfg.id, "connected": False, "ready": False, "audio_ready": False, "state": "unavailable"}
         try:
             if self.proc is None or self.proc.poll() is not None:
                 return st
@@ -383,7 +393,7 @@ class CameraRuntime:
             region = self.regions.get(self.cfg.id) if self.regions is not None else None
             jpg = self.snapshot()
             captured = time.monotonic()
-            inference = detector.infer(jpg, region)
+            inference = detector.infer(jpg, region, confidence=self.person_confidence) if self.person_confidence is not None else detector.infer(jpg, region)
             del jpg
             if time.monotonic() - captured > 30 or not self.status()["ready"]:
                 raise RuntimeError("Detection result is no longer fresh")
@@ -425,21 +435,27 @@ DASHBOARD_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "connect-src 'self'; manifest-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 }
 DASHBOARD_FILES = {
     "/": ("index.html", "text/html"),
     "/dashboard.css": ("dashboard.css", "text/css"),
     "/dashboard.js": ("dashboard.js", "text/javascript"),
+    "/platform.js": ("platform.js", "text/javascript"),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/app-icon.png": ("app-icon.png", "image/png"),
+    "/app-icon-large.png": ("app-icon-large.png", "image/png"),
 }
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None, recordings=None, telemetry=None, inventory=None):
         self.llm = llm
         self.vpn = vpn
         self.enrollment = enrollment
         self.timelapses = timelapses
+        self.recordings, self.telemetry, self.inventory = recordings, telemetry, inventory
+        self.live_streams = LiveStreams()
         self.inner = inner
         self.token = token
         self.cameras = cameras
@@ -620,6 +636,70 @@ class BearerApp:
             raise ValueError("Invalid request")
         return value
 
+    async def platform_api(self, scope, path, method, receive):
+        def reply(data, code=200):
+            return JSONResponse(data, status_code=code, headers=DASHBOARD_HEADERS)
+        admin = bool(self.vpn and self.vpn.admin(scope))
+        if method != "GET" and not admin:
+            return reply({"error": "Admin token required"}, 403)
+        try:
+            if path == "/api/platform":
+                if method != "GET":
+                    return reply({"error": "Method not allowed"}, 405)
+                import shutil
+                disk = shutil.disk_usage(DATA)
+                return reply({"recordings": self.recordings is not None, "telemetry": self.telemetry is not None,
+                              "admin": admin, "disk_free_bytes": disk.free, "disk_total_bytes": disk.total,
+                              "cpu_load": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+                              "camera_count": len(self.cameras)})
+            if path == "/api/platform/inventory" and method == "GET":
+                if not admin or not self.inventory:
+                    return reply({"error":"Administrator access required"},403)
+                return reply(self.inventory.info())
+            m = re.fullmatch(r"/api/platform/inventory/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})",path)
+            if m and method == "PUT" and self.inventory:
+                raw = await self.read_body(receive,4096)
+                return reply(await run_in_threadpool(self.inventory.save,m[1],raw))
+            m = re.fullmatch(r"/api/platform/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(live-stream|live-stream-audio|telemetry|temperature-history|control|recordings)(?:/([0-9a-f]{24})(?:/(video))?)?",path)
+            if not m or m[1] not in self.cameras:
+                return reply({"error":"Unknown camera or endpoint"},404)
+            cid, action, rid, play = m.groups()
+            cam = self.cameras[cid]
+            if action != "recordings" and rid:
+                return reply({"error":"Unknown endpoint"},404)
+            if action in ("live-stream","live-stream-audio") and method == "GET":
+                status = await run_in_threadpool(cam.status)
+                return self.live_streams.response(cam,status,action.endswith("-audio"),DASHBOARD_HEADERS)
+            if action == "telemetry" and method == "GET":
+                return reply(self.telemetry.info(cid) if self.telemetry else {"configured":False,"temperature":None,"ptz":[],"night_vision":[],"error":"Telemetry unavailable"})
+            if action == "temperature-history" and method == "GET":
+                return reply(await run_in_threadpool(self.telemetry.history,cid) if self.telemetry else [])
+            if action == "control" and method == "POST":
+                if not self.telemetry:return reply({"error":"Telemetry unavailable"},503)
+                raw = await self.read_body(receive,1024)
+                if set(raw) != {"action","value"}:raise ValueError("Invalid camera command")
+                return reply(await run_in_threadpool(self.telemetry.control,cid,raw["action"],raw["value"]))
+            if action == "recordings":
+                if not self.recordings:return reply({"error":"Recording storage unavailable"},503)
+                if method == "GET" and not rid:
+                    return reply(await run_in_threadpool(self.recordings.info,cid))
+                if method == "GET" and rid and play:
+                    file = await run_in_threadpool(self.recordings.video,cid,rid)
+                    return FileResponse(file,media_type="video/mp4",headers=DASHBOARD_HEADERS)
+                if method == "PUT" and not rid:
+                    raw=await self.read_body(receive,4096)
+                    return reply(await run_in_threadpool(self.recordings.save,cid,raw))
+                if method == "DELETE" and rid and not play:
+                    await run_in_threadpool(self.recordings.delete,cid,rid)
+                    return reply({"deleted":True})
+            return reply({"error":"Method not allowed"},405)
+        except CloudError as exc:
+            return reply({"error":str(exc)},503)
+        except (ValueError,TypeError,KeyError):
+            return reply({"error":"Invalid or unavailable option; review camera capabilities and settings"},400)
+        except (RuntimeError,OSError,sqlite3.Error):
+            return reply({"error":"Service temporarily unavailable; check stream, limits and local storage"},503)
+
     async def dashboard_api(self, path, method, receive):
         if path == "/api/cameras" and method == "GET":
             statuses = await run_in_threadpool(lambda: [c.status() for c in list(self.cameras.values())])
@@ -743,6 +823,8 @@ class BearerApp:
                         if path == "/api/vpn" or path.startswith("/api/vpn/")
                         else await self.management_api(scope, path, method, receive)
                         if path == "/api/management" or path.startswith("/api/enrollment/") or "/timelapses" in path
+                        else await self.platform_api(scope, path, method, receive)
+                        if path == "/api/platform" or path.startswith("/api/platform/")
                         else await self.dashboard_api(path, method, receive))
             return await response(scope, receive, send)
         if path == "/healthz" and method == "GET":
@@ -750,7 +832,7 @@ class BearerApp:
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None, recordings=None, telemetry=None, inventory=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -823,7 +905,25 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
             get(camera_id)
             return llm.info(camera_id)
 
-    app = BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm, vpn, enrollment, timelapses)
+    @mcp.tool()
+    def get_camera_telemetry(camera_id: str) -> dict:
+        """Reported temperature and available control capabilities; unavailable is not a safety result."""
+        get(camera_id)
+        return telemetry.info(camera_id) if telemetry else {"configured":False,"temperature":None}
+
+    @mcp.tool()
+    def get_temperature_history(camera_id: str, limit: int = 288) -> list[dict]:
+        """Previously retrieved temperature sensor values, newest first."""
+        get(camera_id)
+        return telemetry.history(camera_id,limit) if telemetry else []
+
+    @mcp.tool()
+    def get_camera_recordings(camera_id: str) -> list[dict]:
+        """List locally stored clip metadata only; does not upload recordings."""
+        get(camera_id)
+        return recordings.list(camera_id) if recordings else []
+
+    app = BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm, vpn, enrollment, timelapses, recordings, telemetry, inventory)
     if vpn:
         original_hosts = set(app.allowed_hosts)
         live_security = mcp.settings.transport_security
@@ -853,10 +953,6 @@ def main():
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=3) as resp:
                 return 0 if resp.status == 200 else 1
         configs = read_config(enrolled_root=DATA / "enrolled-cameras")
-        if args.check_routes:
-            results = [{"camera_id": c.id, **route_check(c.ip)} for c in configs]
-            print(json.dumps(results, indent=2))
-            return 0 if all(r["tcp_6668"] and r.get("tcp_source_matches_udp") for r in results) else 1
         path = CONFIG / "features.json"
         raw_features = json.loads(private_file(CONFIG, "features.json").read_text()) if path.exists() or path.is_symlink() else {}
         flags, thresholds, mqtt_config, push_config = ce.settings(
@@ -865,6 +961,14 @@ def main():
         for c in configs:
             if c.managed and c.id not in raw_features.get("cameras", {}):
                 flags[c.id] = {"motion": c.motion, "cry": c.cry}
+        inventory = Inventory(DATA / "camera-overrides.json",configs,flags,thresholds)
+        configs = inventory.configs()
+        for c in configs:
+            flags[c.id] = {"motion":c.motion,"cry":c.cry}
+        if args.check_routes:
+            results = [{"camera_id": c.id, **route_check(c.ip)} for c in configs]
+            print(json.dumps(results, indent=2))
+            return 0 if all(r["tcp_6668"] and r.get("tcp_source_matches_udp") for r in results) else 1
     except Exception:
         if args.healthcheck:
             return 1
@@ -911,11 +1015,13 @@ def main():
         raise SystemExit("Cannot initialize activity or optional integrations; check config and dependencies") from None
     activity = ce.Activity(configs, flags, event_db, mqtt, push)
     try:
-        regions = Regions("/data/person-regions.json", [c.id for c in configs])
+        regions = Regions("/data/person-regions.json", list(inventory.base))
     except (OSError, ValueError):
         raise SystemExit("Cannot read saved person regions; check /data/person-regions.json") from None
     cameras = {c.id: CameraRuntime(c, database, activity, regions) for c in configs}
-    workers = [ce.ActivityWorker(camera, kind, activity, thresholds)
+    for cid, camera in cameras.items():
+        camera.person_confidence = inventory.thresholds(cid)["person"]
+    workers = [ce.ActivityWorker(camera, kind, activity, inventory.thresholds(camera.cfg.id))
                for camera in cameras.values() for kind in ("motion", "cry")
                if flags[camera.cfg.id][kind]]
     activity_stop = threading.Event()
@@ -929,10 +1035,12 @@ def main():
     try:
         path = CONFIG / "llm.json"
         if path.exists() or path.is_symlink():
-            settings = llm_settings(json.loads(private_file(CONFIG, "llm.json").read_text()), cameras,
+            settings = llm_settings(json.loads(private_file(CONFIG, "llm.json").read_text()), inventory.base,
                                     lambda name: private_file(CONFIG, name).read_text())
             if settings:
-                llm = LLMService(settings, cameras, activity, regions)
+                allowed, images, profiles, cooldown, schedules = settings
+                active_allowed = allowed & set(cameras)
+                llm = LLMService((active_allowed,images,profiles,cooldown,{k:v for k,v in schedules.items() if k in active_allowed}), cameras, activity, regions)
                 LOG.info("Optional BYOK inference enabled")
     except Exception:
         LOG.warning("Invalid private LLM configuration; BYOK disabled, local monitoring continues")
@@ -943,13 +1051,14 @@ def main():
         LOG.warning("VPN panel unavailable; check data permissions and legacy VPN settings")
     def launch_camera(cfg):
         runtime = CameraRuntime(cfg, database, activity, regions)
+        runtime.person_confidence = inventory.thresholds(cfg.id)["person"]
         activity.add_camera(cfg, {"motion": cfg.motion, "cry": cfg.cry})
         regions.add_camera(cfg.id)
         cameras[cfg.id] = runtime
         runtime.start(detector)
         for kind in ("motion", "cry"):
             if getattr(cfg, kind):
-                worker = ce.ActivityWorker(runtime, kind, activity, thresholds)
+                worker = ce.ActivityWorker(runtime, kind, activity, inventory.thresholds(cfg.id))
                 workers.append(worker)
                 worker.start()
         if mqtt and mqtt.client.is_connected():
@@ -957,14 +1066,26 @@ def main():
                 activity.republish(mqtt)
             except Exception:
                 LOG.warning("MQTT discovery refresh failed for %s", cfg.id)
-    enrollment = Enrollment(DATA / "enrolled-cameras", cameras, port, launch_camera)
+    enrollment = Enrollment(DATA / "enrolled-cameras", cameras, port, launch_camera, inventory)
     try:
         timelapses = Timelapses(DATA / "timelapses", cameras)
     except (OSError, ValueError):
         LOG.warning("Timelapse storage unavailable; other camera features continue")
         timelapses = None
+    recordings = telemetry = None
+    try:
+        recordings = Recordings(DATA / "recordings", cameras, timelapses, llm)
+        activity.on_transition = recordings.on_event
+    except (OSError,ValueError,TypeError,KeyError):
+        LOG.warning("Recording storage unavailable; monitoring continues")
+    try:
+        path = CONFIG / "tuya-project.json"
+        cfg = json.loads(private_file(CONFIG,path.name).read_text()) if path.exists() or path.is_symlink() else None
+        telemetry = Telemetry(DATA,cameras,cfg,mqtt=mqtt)
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+        LOG.warning("Telemetry configuration unavailable; monitoring continues")
     app = make_app(cameras, detector, token, port, hosts, activity, regions, llm, vpn,
-                   enrollment, timelapses)
+                   enrollment, timelapses, recordings, telemetry, inventory)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:
@@ -976,8 +1097,12 @@ def main():
         for worker in workers:
             worker.start()
         if llm: llm.start()
+        if recordings: recordings.start()
+        if telemetry: telemetry.start()
         uvicorn.run(app, host=bind, port=port, access_log=False, timeout_graceful_shutdown=20)
     finally:
+        if recordings: recordings.stop()
+        if telemetry: telemetry.stop()
         if timelapses: timelapses.stop()
         if llm: llm.stop()
         for camera in cameras.values():

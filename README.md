@@ -182,3 +182,7 @@ Never commit the patched dependency copy, credentials, local database, footage o
 - Docker service: Python tests verify configuration, token authorization, MCP protocol/tool calls, image responses, stale stream rejection, and bounded metadata persistence. Build includes Go repair tests and bridge tests; CI is configured for amd64 and arm64 builds.
 - **ARM64 Docker smoke test:** image built successfully on an Apple Silicon Mac; the non-root service, native bridge, and authenticated MCP listener started. FFplay recognized 1280×720 HEVC at 25 fps, and repeated local YOLO inference results were written to SQLite. Positive person detections were reported with confidence scores of 0.728 and 0.477, followed by zero-person results. A longer decoder error check is still needed; this is not evidence of infant detection or safety.
 - **Pending:** amd64 Docker hardware test, standalone test with all other bridges/emulators stopped, clean full-quality stream comparison; extended uptime; simultaneous cameras, new motion and cry-like audio workers on real BM04 media, actual MQTT/Home Assistant, Hermes and ntfy integration delivery, new dashboard enrollment, live view and timelapse workflows on real cameras, infant-specific model assessment, and recovery after camera power loss. Do not treat the preview as a production monitor.
+
+## Extended monitoring
+
+See [the monitoring guide](docs/monitoring.md) for full-quality video/audio, recording policies, scheduled timelapses, camera settings, optional Tuya temperature/PTZ, Home Assistant telemetry and new MCP tools.

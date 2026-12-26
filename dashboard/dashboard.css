@@ -71,3 +71,10 @@ main{max-width:1500px;margin:0 auto}.workspace{display:grid;grid-template-column
 .media-card .error{margin:12px 0 0}.candidate-list{display:flex;gap:8px;flex-wrap:wrap}
 @media(max-width:700px){.media-fields{grid-template-columns:repeat(2,minmax(0,1fr))}.media-card{padding:15px}.view-tabs button{padding:10px 11px}.view-heading h1{font-size:25px}.sidebar-add{width:auto;display:inline-block;margin:10px 0 0}.vpn-nav{display:inline-block;margin-left:8px}}
 @media(max-width:420px){.media-fields{grid-template-columns:1fr}.view-heading{align-items:flex-start;flex-wrap:wrap}}
+
+#hq-video, #clip-video { width:100%; max-height:72vh; background:#080b10; border-radius:10px; }
+#hq-player, #recordings-view > .card, #settings-view > .card { margin-bottom:16px; }
+#recordings-view h3 { margin-top:22px; }
+#clip-list { max-height:38rem; overflow:auto; }
+#ptz-actions button, #night-actions button { min-width:70px; }
+.form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; margin:12px 0; }

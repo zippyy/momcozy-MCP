@@ -1,0 +1,10 @@
+{
+  "region": "us",
+  "access_id": "YOUR_AUTHORIZED_TUYA_PROJECT_ACCESS_ID",
+  "access_secret": "YOUR_AUTHORIZED_TUYA_PROJECT_ACCESS_SECRET",
+  "cameras": {
+    "nursery": {
+      "allow_controls": false
+    }
+  }
+}

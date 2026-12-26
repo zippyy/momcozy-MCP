@@ -263,8 +263,8 @@ class Detector:
     def available(self):
         return self.path.suffix in (".pt", ".onnx") and self.path.is_file()
 
-    def _predict(self, frame, rect, source, classes):
-        prediction = self.model.predict(source=frame, classes=classes, conf=self.confidence,
+    def _predict(self, frame, rect, source, classes, confidence=None):
+        prediction = self.model.predict(source=frame, classes=classes, conf=self.confidence if confidence is None else confidence,
                                         imgsz=self.image_size, rect=False, device="cpu", verbose=False,
                                         save=False, max_det=100)[0]
         items = []
@@ -280,7 +280,7 @@ class Detector:
                     items.append({"confidence":round(float(conf),3),"box_normalized":box,"sources":[source]})
         return items
 
-    def infer(self, jpg, region=None):
+    def infer(self, jpg, region=None, confidence=None):
         from PIL import Image, ImageOps, ImageStat
         from ultralytics import YOLO, settings
         region = validate_region(region)
@@ -297,14 +297,15 @@ class Detector:
                 raise RuntimeError("No person class")
             frame = Image.open(io.BytesIO(jpg)).convert("RGB")
             w,h = frame.size
-            candidates = self._predict(frame, (0,0,1,1), "full", classes)
+            predict = self._predict if confidence is None else lambda *args: self._predict(*args, confidence=confidence)
+            candidates = predict(frame, (0,0,1,1), "full", classes)
             passes = ["full"]
             if region:
                 x1,y1,x2,y2 = region
                 pixels = (int(x1*w),int(y1*h),min(w,math.ceil(x2*w)),min(h,math.ceil(y2*h)))
                 normalized = (pixels[0]/w,pixels[1]/h,pixels[2]/w,pixels[3]/h)
                 crop = frame.crop(pixels)
-                candidates += self._predict(crop, normalized, "region", classes)
+                candidates += predict(crop, normalized, "region", classes)
                 passes.append("region")
             # Only an extra pass when the ordinary target view missed and contrast is low.
             target = crop if region else frame
@@ -312,7 +313,7 @@ class Detector:
             target_hit = any("region" in v["sources"] for v in candidates) if region else bool(candidates)
             if self.low_light and not target_hit and ImageStat.Stat(target.convert("L")).stddev[0] < 32:
                 enhanced = ImageOps.autocontrast(target, cutoff=1, preserve_tone=True)
-                candidates += self._predict(enhanced, rect, "contrast_region" if region else "contrast_full", classes)
+                candidates += predict(enhanced, rect, "contrast_region" if region else "contrast_full", classes)
                 passes.append("contrast_region" if region else "contrast_full")
             items = fuse(candidates)
             return {"person_count":len(items),"detections":items,"model":self.path.name,

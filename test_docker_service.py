@@ -199,7 +199,7 @@ class HTTPTests(unittest.TestCase):
             listed = rpc(client, "tools/list")
             self.assertEqual(listed.status_code, 200, listed.text)
             self.assertEqual({tool["name"] for tool in listed.json()["result"]["tools"]},
-                             {"list_cameras", "get_camera_status", "get_snapshot", "detect_person", "get_recent_detections", "get_camera_activity", "get_recent_events"})
+                             {"list_cameras", "get_camera_status", "get_snapshot", "detect_person", "get_recent_detections", "get_camera_activity", "get_recent_events", "get_camera_telemetry", "get_temperature_history", "get_camera_recordings"})
             called = rpc(client, "tools/call", {"name": "list_cameras", "arguments": {}})
             self.assertEqual(called.status_code, 200, called.text)
             self.assertIn("test", called.text)

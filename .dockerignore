@@ -46,3 +46,13 @@
 
 !camera_media.py
 !test_camera_media.py
+
+!camera_streams.py
+!camera_recordings.py
+!camera_telemetry.py
+!camera_inventory.py
+!test_camera_platform.py
+!dashboard/platform.js
+!dashboard/manifest.webmanifest
+!dashboard/app-icon.png
+!dashboard/app-icon-large.png

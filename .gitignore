@@ -46,3 +46,7 @@ lan/go.mod.pre-bm04-repair
 
 # Optional VPN node state (normally persisted in Docker named volumes).
 /vpn-state/
+
+# Public generated app icons, not camera footage.
+!dashboard/app-icon.png
+!dashboard/app-icon-large.png

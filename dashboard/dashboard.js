@@ -71,14 +71,14 @@ function showStatus() {
     button.type = "button"; button.className = "camera-choice" + (c.camera_id === selected ? " selected" : "");
     button.setAttribute("aria-pressed", String(c.camera_id === selected));
     const dot = document.createElement("span"); dot.className = "dot " + (c.ready ? "on" : "off");
-    const name = document.createElement("span"); name.className = "name"; name.textContent = c.camera_id;
+    const name = document.createElement("span"); name.className = "name"; name.textContent = c.label || c.camera_id;
     const state = document.createElement("span"); state.className = "small"; state.textContent = c.ready ? "Ready" : "Wait";
     button.append(dot, name, state);
     button.addEventListener("click", () => choose(c.camera_id));
     list.append(button);
   }
   const c = cameras.find(c => c.camera_id === selected);
-  text("camera-title", selected || "No cameras");
+  text("camera-title", c?.label || selected || "No cameras");
   pill("camera-ready", c?.ready ? "Stream ready" : c?.connected ? "Waiting for video" : "Unavailable", c?.ready ? "ready" : "bad");
   text("resolution", c?.ready && c.width && c.height ? c.width + " × " + c.height : "—");
   text("codec", c?.codec ? c.codec.toUpperCase() : "—");
@@ -185,6 +185,7 @@ function choose(id) {
   clearTimeout(imageTimer); clearPhoto(); showHistory([]); clearActivity();
   text("detect-error","");
   resetRegion(); resetLLM(); showStatus(); history(); activityHistory(); loadRegion(); llmStatus();
+  window.platformClose?.(); window.platformRefresh?.(true);
   if (currentView === "timelapse") { closeRecording(); recordingGeneration++; recordingItems=[]; renderRecordings(); refreshTimelapses(); }
 }
 async function refreshStatus() {
@@ -200,6 +201,7 @@ async function refreshStatus() {
     showStatus();
     if (currentView === "live") syncLive();
     if (currentView === "timelapse") refreshTimelapses();
+    window.platformRefresh?.(false);
     await Promise.all([history(), activityHistory(), llmStatus()]);
   } catch {
     if (current === session) {
@@ -625,7 +627,7 @@ function closeRecording() {
   recordingURL = "";
 }
 function resetMedia() {
-  stopLive(); closeRecording(); recordingGeneration++; recordingItems = [];
+  window.platformClose?.(); stopLive(); closeRecording(); recordingGeneration++; recordingItems = [];
   manageInfo = null; manageBusy = recordBusy = enrollmentBusy = false;
   $("manage-admin").value = ""; $("enrollment-form").reset(); $("discovery-form").reset();
   $("discovery-results").replaceChildren();
@@ -634,24 +636,25 @@ function resetMedia() {
   setView("overview");
 }
 function setView(view) {
-  if (!["overview","live","timelapse","enrollment"].includes(view)) return;
-  if (currentView !== view) { stopLive(); closeRecording(); recordingGeneration++; }
+  if (!["overview","live","timelapse","enrollment","recordings","settings"].includes(view)) return;
+  if (currentView !== view) { stopLive(); closeRecording(); recordingGeneration++; window.platformClose?.(); }
   currentView = view;
-  for (const name of ["overview","live","timelapse","enrollment"]) {
+  for (const name of ["overview","live","timelapse","enrollment","recordings","settings"]) {
     $(name+"-view").hidden = name !== view;
     document.querySelector('[data-view="'+name+'"]').setAttribute("aria-pressed",String(name===view));
   }
-  $("manage-access").hidden = !["enrollment","timelapse"].includes(view);
+  $("manage-access").hidden = !["enrollment","timelapse","recordings","settings"].includes(view);
   if (view !== "overview") { $("auto").checked = false; clearTimeout(imageTimer); clearPhoto(); }
   if (view === "live" && token) { livePaused=false; syncLive(); }
-  if (["enrollment","timelapse"].includes(view) && token) refreshManagement();
+  if (["enrollment","timelapse","recordings","settings"].includes(view) && token) refreshManagement();
+  if (token) window.platformRefresh?.(true);
   if (view === "timelapse" && token) { recordingItems=[]; renderRecordings(); refreshTimelapses(); }
 }
 for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click",()=>setView(b.dataset.view));
 $("add-camera-nav").addEventListener("click",()=>setView("enrollment"));
 $("vpn-nav").addEventListener("click",()=>{setView("overview");refreshVPN();});
 function syncLive() {
-  if (currentView !== "live" || !token || livePaused || document.hidden) return;
+  if (currentView !== "live" || !token || livePaused || document.hidden || window.hqActive?.()) return;
   const ids = new Set(cameras.map(c=>c.camera_id));
   for (const [id,tile] of liveTiles) if(!ids.has(id)){disposeTile(tile);tile.el.remove();liveTiles.delete(id);}
   for (const c of cameras) {
@@ -659,7 +662,7 @@ function syncLive() {
     if(liveTiles.has(id))continue;
     const el=document.createElement("article"); el.className="card live-tile";
     const head=document.createElement("div");head.className="card-header";
-    const title=vpnText("h2",id); const badge=vpnText("span","Connecting","pill neutral");
+    const title=vpnText("h2",c.label || id); const badge=vpnText("span","Connecting","pill neutral");
     head.append(title,badge);
     const imageBox=document.createElement("div");imageBox.className="live-image";
     const image=document.createElement("img");image.alt="Live video from "+id;image.hidden=true;
@@ -667,7 +670,7 @@ function syncLive() {
     imageBox.append(image,placeholder);
     const footer=document.createElement("div");footer.className="card-footer";
     const last=vpnText("span","Video only");const detail=vpnButton("Camera details",()=>{choose(id);setView("overview");});
-    footer.append(last,detail);el.append(head,imageBox,footer);$("live-grid").append(el);
+    footer.append(last,detail,vpnButton("Full quality",()=>window.openHQ?.(id,false)),vpnButton("With audio",()=>window.openHQ?.(id,true),!!c.audio_ready));el.append(head,imageBox,footer);$("live-grid").append(el);
     const tile={el,image,placeholder,badge,last,url:"",timer:null,stopped:false};liveTiles.set(id,tile);
     liveLoop(id,tile,session);
   }
@@ -696,12 +699,12 @@ async function liveLoop(id,tile,activeSession) {
 }
 $("live-pause").addEventListener("click",()=>{
   livePaused=!livePaused;
-  if(livePaused){stopLive();text("live-pause","Resume all");$("live-grid").append(vpnText("p","Live viewing paused.","muted"));}
+  if(livePaused){window.platformClose?.();stopLive();text("live-pause","Resume all");$("live-grid").append(vpnText("p","Live viewing paused.","muted"));}
   else{stopLive();syncLive();}
 });
 document.addEventListener("visibilitychange",()=>{
   if(currentView!=="live")return;
-  if(document.hidden)stopLive();else if(!livePaused)syncLive();
+  if(document.hidden){window.platformClose?.();stopLive();}else if(!livePaused)syncLive();
 });
 function manageControls(){
   const admin=!!manageInfo?.admin;
@@ -718,7 +721,7 @@ async function refreshManagement(){
   try{
     const info=await api("/api/management","GET",false,undefined,true);
     if(active!==session)return;
-    manageInfo=info;manageControls();
+    manageInfo=info;manageControls();window.platformAdmin?.();
   }catch(e){if(active===session)text("manage-note",e.message);}
   finally{if(active===session)manageBusy=false;}
 }
@@ -726,7 +729,7 @@ $("manage-admin-form").addEventListener("submit",async e=>{
   e.preventDefault();if(manageBusy)return;
   vpnAdmin=$("manage-admin").value.trim();$("manage-admin").value="";
   await refreshManagement();
-  if(manageInfo?.admin){refreshVPN();}else text("manage-note","Admin token not accepted.");
+  if(manageInfo?.admin){refreshVPN();window.platformRefresh?.(true);}else text("manage-note","Admin token not accepted.");
 });
 $("discovery-form").addEventListener("submit",async e=>{
   e.preventDefault();if(enrollmentBusy||!manageInfo?.admin)return;
