@@ -24,16 +24,33 @@
         <button id="unlock" class="primary" type="submit">Unlock dashboard</button>
         <p id="login-error" class="error" role="alert"></p>
       </form>
-      <p class="muted small">The token stays in this tab's memory. Photos are not saved by the dashboard.</p>
+      <p class="muted small">The token stays in this tab's memory. Timelapses are saved locally only when explicitly started.</p>
     </section>
     <div id="workspace" class="workspace" hidden>
       <aside class="sidebar">
         <h2>Cameras</h2>
         <div id="camera-list" class="camera-list"></div>
-        <a href="#vpn-panel" class="vpn-nav">Network &amp; VPN</a>
+        <button type="button" id="add-camera-nav" class="quiet sidebar-add">+ Add camera</button>
+        <a href="#vpn-panel" id="vpn-nav" class="vpn-nav">Network &amp; VPN</a>
         <p id="connection-note" class="small muted" role="status"></p>
       </aside>
       <section class="content">
+        <nav class="view-tabs" aria-label="Dashboard views">
+          <button type="button" data-view="overview" aria-pressed="true">Overview</button>
+          <button type="button" data-view="live" aria-pressed="false">Live view</button>
+          <button type="button" data-view="timelapse" aria-pressed="false">Timelapse</button>
+          <button type="button" data-view="enrollment" aria-pressed="false">Add camera</button>
+        </nav>
+        <section class="card manage-access" id="manage-access" hidden>
+          <div class="manage-access-content">
+            <div><h2>Administration</h2><p class="small muted" id="manage-note">Unlock with the admin token from data/vpn-admin-token.</p></div>
+            <form id="manage-admin-form" class="vpn-inline">
+              <label>Admin token<input id="manage-admin" type="password" autocomplete="off" spellcheck="false" required placeholder="Paste admin token"></label>
+              <button type="submit" class="quiet">Unlock</button>
+            </form>
+          </div>
+        </section>
+        <div id="overview-view">
         <div class="section-header">
           <div><p class="eyebrow">Camera</p><h1 id="camera-title">—</h1></div>
           <span id="camera-ready" class="pill neutral">Unknown</span>
@@ -142,6 +159,78 @@
             </div>
             <p id="vpn-error" class="error" role="status"></p>
           </div>
+        </section>
+        </div>
+        <section id="live-view" hidden aria-labelledby="live-title">
+          <div class="view-heading">
+            <div><h1 id="live-title">Live view</h1><p class="muted">All cameras • video only, up to 6 frames/sec</p></div>
+            <button id="live-pause" type="button" class="quiet">Pause all</button>
+          </div>
+          <div id="live-grid" class="live-grid"></div>
+          <p id="live-empty" class="muted" hidden>No cameras yet. Add a camera to start viewing.</p>
+        </section>
+        <section id="timelapse-view" hidden aria-labelledby="timelapse-title">
+          <div class="view-heading">
+            <div><h1 id="timelapse-title">Timelapse</h1><p id="timelapse-camera" class="muted"></p></div>
+            <button id="timelapse-refresh" type="button" class="quiet">Refresh</button>
+          </div>
+          <section class="card media-card">
+            <h2>New recording</h2>
+            <p class="muted small">Capture periodic snapshots to a silent MP4 on this host. Nothing is uploaded.</p>
+            <form id="timelapse-form">
+              <div class="media-fields">
+                <label>Capture interval<select id="timelapse-interval"><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15" selected>15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></label>
+                <label>Recording duration<select id="timelapse-duration"><option value="60">1 minute (test)</option><option value="900" selected>15 minutes</option><option value="3600">1 hour</option><option value="28800">8 hours</option><option value="86400">24 hours</option></select></label>
+                <label>Playback FPS<select id="timelapse-fps"><option value="10">10 fps</option><option value="15" selected>15 fps</option><option value="24">24 fps</option><option value="30">30 fps</option></select></label>
+              </div>
+              <p id="timelapse-estimate" class="small muted"></p>
+              <button type="submit" id="timelapse-start" class="primary" disabled>Start recording</button>
+            </form>
+            <p id="timelapse-error" class="error" role="status"></p>
+          </section>
+          <section class="card media-card">
+            <h2>Recordings</h2>
+            <p class="small muted">Select a camera in the sidebar. Recordings continue if you close this tab.</p>
+            <div id="timelapse-list" class="recording-list"></div>
+            <p id="timelapse-empty" class="small muted">No recordings for this camera.</p>
+          </section>
+          <section id="timelapse-preview" class="card media-card" hidden>
+            <div class="media-actions"><h2>Playback</h2><a id="timelapse-download" class="quiet" download>Download MP4</a><button id="timelapse-close" type="button" class="quiet">Close</button></div>
+            <video id="timelapse-video" controls playsinline preload="metadata"></video>
+          </section>
+        </section>
+        <section id="enrollment-view" hidden aria-labelledby="enrollment-title">
+          <div class="view-heading"><div><h1 id="enrollment-title">Add a camera</h1><p class="muted">Connect another authorized BM04 on your LAN or VPN.</p></div><span id="enrollment-count" class="pill neutral"></span></div>
+          <section class="card media-card">
+            <h2>Find cameras</h2>
+            <p class="small muted">Optional: search a private /24–/30 subnet you manage for devices listening on TCP 6668. Results are candidates, not confirmed cameras.</p>
+            <form id="discovery-form" class="vpn-inline">
+              <label>Private subnet<input id="discovery-subnet" placeholder="192.168.1.0/24" required spellcheck="false"></label>
+              <button id="discovery-start" type="submit" class="quiet" disabled>Search subnet</button>
+            </form>
+            <div id="discovery-results" class="candidate-list"></div>
+            <p id="discovery-status" class="small muted" role="status"></p>
+          </section>
+          <section class="card media-card">
+            <h2>Camera settings</h2>
+            <form id="enrollment-form">
+              <div class="media-fields">
+                <label>Camera alias<input id="enroll-id" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,39}" placeholder="bedroom" autocomplete="off"></label>
+                <label>Private IPv4 address<input id="enroll-ip" required placeholder="192.168.1.25" spellcheck="false" autocomplete="off"></label>
+                <label>Preferred network<select id="enroll-route"><option value="auto">Auto (system routing)</option><option value="lan">Direct LAN</option><option value="tailscale">Tailscale</option><option value="zerotier">ZeroTier</option></select></label>
+                <label>Video codec<select id="enroll-codec"><option value="hevc">HEVC (BM04)</option><option value="h264">H.264</option></select></label>
+                <label>Person detection<select id="enroll-interval"><option value="0">On demand</option><option value="5">Every 5 seconds</option><option value="15" selected>Every 15 seconds</option><option value="30">Every 30 seconds</option></select></label>
+              </div>
+              <div class="media-actions"><button type="button" id="enroll-test" class="quiet" disabled>Test current route</button><span class="small muted" id="enroll-route-result" role="status"></span></div>
+              <div class="media-actions"><label class="check"><input id="enroll-motion" type="checkbox"> Enable motion detection</label><label class="check"><input id="enroll-cry" type="checkbox"> Enable cry-like audio detection</label></div>
+              <div class="credential-box">
+                <label>Authorized camera credential JSON<input type="file" accept=".json,application/json" id="enroll-file" required></label>
+                <p class="small muted">Use the private credential file for this camera (device_id, local_key, p2p_password, uid). Obtain it once via your existing authorized enrollment workflow. This form does not sign into Momcozy or pair new hardware.</p>
+              </div>
+              <button id="enroll-add" type="submit" class="primary" disabled>Add camera</button>
+              <p id="enroll-error" class="error" role="status"></p>
+            </form>
+          </section>
         </section>
         <p class="notice">General person detection is not validated for infants, sleep safety, breathing, or medical decisions. Keep your regular baby monitor available.</p>
       </section>

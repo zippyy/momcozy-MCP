@@ -160,7 +160,7 @@ class CameraRoutes:
 class VPNPanel:
     def __init__(self, data, port, bind="127.0.0.1", legacy="", cameras=None):
         self.data = Path(data)
-        self.camera_routes = CameraRoutes(data, cameras or {})
+        self.camera_routes = CameraRoutes(data, cameras if cameras is not None else {})
         self.port = port
         self.legacy = vpn_ips(legacy)
         self.editable = bind == "127.0.0.1" and not self.legacy

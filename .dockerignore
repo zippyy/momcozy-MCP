@@ -43,3 +43,6 @@
 
 !test_camera_routes.py
 !vpn/route_agent.py
+
+!camera_media.py
+!test_camera_media.py

@@ -44,6 +44,10 @@ class Regions:
             self.values = {key: validate_region(value) for key, value in raw.items()
                            if key in self.cameras and value is not None}
 
+    def add_camera(self, camera):
+        with self.lock:
+            self.cameras.add(camera)
+
     def get(self, camera):
         with self.lock:
             value = self.values.get(camera)
@@ -109,6 +113,22 @@ class FrameCache:
         self.frame = None
         self.stamp = 0
         self.thread = threading.Thread(target=self.run, daemon=True)
+        self.started = False
+        self.persistent = False
+        self.live_until = 0
+
+    def ensure(self, persistent=False, live=False):
+        with self.lock:
+            self.persistent |= persistent
+            if live:
+                self.live_until = time.monotonic() + 10
+            if not self.started:
+                self.started = True
+                self.thread.start()
+
+    def target_fps(self):
+        with self.lock:
+            return 6 if time.monotonic() < self.live_until else 2 if self.persistent else 0
 
     def clear(self):
         with self.lock:
@@ -124,7 +144,7 @@ class FrameCache:
         with self.lock:
             return self.frame if self.frame and time.monotonic() - self.stamp <= max_age else None
 
-    def command(self, status):
+    def command(self, status, sample_fps=2):
         fps = status.get("fps", 25)
         if type(fps) is not int or not 1 <= fps <= 120:
             fps = 25
@@ -132,20 +152,24 @@ class FrameCache:
                 "-xerror", "-err_detect", "explode", "-rw_timeout", "10000000",
                 "-threads", "2", "-f", self.camera.cfg.codec, "-framerate", str(fps),
                 "-i", self.camera.base + "/video." + self.camera.cfg.codec,
-                "-an", "-vf", "fps=2,scale='min(1280,iw)':-2",
+                "-an", "-vf", f"fps={sample_fps},scale='min(1280,iw)':-2",
                 "-threads", "1", "-c:v", "mjpeg", "-q:v", "4", "-f", "image2pipe", "pipe:1"]
 
     def run(self):
         stop = self.camera.stop
         while not stop.is_set():
             proc = None
+            sample_fps = self.target_fps()
+            if not sample_fps:
+                stop.wait(.5)
+                continue
             try:
                 status = self.camera.status()
                 if status["ready"]:
-                    proc = subprocess.Popen(self.command(status), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    proc = subprocess.Popen(self.command(status, sample_fps), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                     parser = JpegParser()
                     deadline = time.monotonic() + 15
-                    while not stop.is_set() and time.monotonic() < deadline:
+                    while not stop.is_set() and time.monotonic() < deadline and self.target_fps() == sample_fps:
                         if not select.select([proc.stdout], [], [], .5)[0]:
                             continue
                         chunk = os.read(proc.stdout.fileno(), 65536)
@@ -167,7 +191,7 @@ class FrameCache:
                             proc.kill()
                             proc.wait(timeout=3)
                     proc.stdout.close()
-            stop.wait(2)
+            stop.wait(.3 if self.target_fps() != sample_fps else 2)
 
 
 def iou(a, b):

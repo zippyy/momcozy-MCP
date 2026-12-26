@@ -161,9 +161,16 @@ class Activity:
         self.observations = {}
         self.ttl = {}
         for c in cameras:
+            self.add_camera(c, flags[c.id])
+
+    def add_camera(self, c, flags):
+        with self.lock:
+            self.flags[c.id] = flags
             for kind in KINDS:
                 key = (c.id, kind)
-                enabled = kind == "person" or flags[c.id][kind]
+                if key in self.states:
+                    continue
+                enabled = kind == "person" or flags[kind]
                 self.states[key] = dict(camera_id=c.id, kind=kind, active=None, score=None,
                                         timestamp=None, status="waiting" if enabled else "disabled")
                 self.observations[key] = deque(maxlen=1024)

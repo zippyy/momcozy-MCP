@@ -34,7 +34,7 @@ function lock(message = "") {
   $("workspace").hidden = true; $("logout").hidden = true; $("login").hidden = false;
   $("token").value = ""; text("login-error", message);
   $("camera-list").replaceChildren(); $("history").replaceChildren(); clearActivity();
-  clearPhoto(); resetRegion(); resetLLM(); resetVPN(); pill("connection", "Locked", "neutral");
+  clearPhoto(); resetRegion(); resetLLM(); resetVPN(); resetMedia(); pill("connection", "Locked", "neutral");
   $("token").focus();
 }
 async function api(path, method = "GET", image = false, body = undefined, vpn = false) {
@@ -50,7 +50,7 @@ async function api(path, method = "GET", image = false, body = undefined, vpn = 
   }
   if (!response.ok) {
     if (vpn) {
-      let error = "VPN request failed";
+      let error = "Request failed";
       try { error = (await response.json()).error || error; } catch {}
       throw new Error(error);
     }
@@ -185,6 +185,7 @@ function choose(id) {
   clearTimeout(imageTimer); clearPhoto(); showHistory([]); clearActivity();
   text("detect-error","");
   resetRegion(); resetLLM(); showStatus(); history(); activityHistory(); loadRegion(); llmStatus();
+  if (currentView === "timelapse") { closeRecording(); recordingGeneration++; recordingItems=[]; renderRecordings(); refreshTimelapses(); }
 }
 async function refreshStatus() {
   if (!token || statusBusy) return;
@@ -197,12 +198,15 @@ async function refreshStatus() {
     pill("connection", "Connected", "ready"); text("connection-note", "");
     if (!cameras.some(c => c.camera_id === selected)) choose(cameras[0]?.camera_id || "");
     showStatus();
+    if (currentView === "live") syncLive();
+    if (currentView === "timelapse") refreshTimelapses();
     await Promise.all([history(), activityHistory(), llmStatus()]);
   } catch {
     if (current === session) {
       pill("connection", "Connection lost", "bad");
       text("connection-note", "Retrying camera status…");
       cameras = []; showStatus();
+      if (currentView === "live") syncLive();
       showHistory([]); clearActivity(); clearPhoto();
     }
   } finally {
@@ -355,7 +359,7 @@ $("login-form").addEventListener("submit", async e => {
     $("login").hidden = true; $("workspace").hidden = false; $("logout").hidden = false;
     pill("connection","Connected","ready");
     choose(cameras[0]?.camera_id || "");
-    showStatus(); refreshVPN(); statusTimer = setTimeout(refreshStatus, 8000);
+    showStatus(); refreshVPN(); setView("overview"); statusTimer = setTimeout(refreshStatus, 8000);
   } catch {
     if (current === session) lock("Could not connect to the dashboard. Check the service and token.");
   } finally {
@@ -553,8 +557,8 @@ $("vpn-camera-save").addEventListener("click",async()=>{
 });
 async function refreshVPN() {
   if (!token || vpnBusy) return;
-  const current=session; vpnBusy=true; $("vpn-refresh").disabled=true;
-  try { const info=await api("/api/vpn","GET",false,undefined,true); if(current===session) renderVPN(info); }
+  const current=session, key=vpnAdmin; vpnBusy=true; $("vpn-refresh").disabled=true;
+  try { const info=await api("/api/vpn","GET",false,undefined,true); if(current===session && key===vpnAdmin) renderVPN(info); }
   catch(e) { if(current===session) text("vpn-error",e.message); }
   finally { if(current===session){vpnBusy=false;$("vpn-refresh").disabled=false;} }
 }
@@ -595,3 +599,246 @@ $("vpn-route").addEventListener("click",async()=>{
   }catch(e){if(current===session)text("vpn-route-result",e.message);}
   finally{if(current===session)vpnBusy=false;}
 });
+
+// Dedicated live, recording and enrollment views. Media is retained only in this
+// unlocked tab's object URLs; all requests use the existing bearer authorization.
+let currentView = "overview", livePaused = false, liveTiles = new Map();
+let manageInfo = null, manageBusy = false, recordBusy = false, enrollmentBusy = false;
+let recordingURL = "", recordingGeneration = 0, recordingLoad = 0;
+let recordingItems = [];
+function disposeTile(tile) {
+  tile.stopped = true; clearTimeout(tile.timer);
+  if (tile.url) URL.revokeObjectURL(tile.url);
+  tile.url = ""; tile.image.removeAttribute("src");
+}
+function stopLive() {
+  for (const tile of liveTiles.values()) disposeTile(tile);
+  liveTiles.clear(); $("live-grid").replaceChildren();
+}
+function closeRecording() {
+  recordingLoad++;
+  const v = $("timelapse-video");
+  v.pause(); v.removeAttribute("src"); v.load();
+  $("timelapse-download").removeAttribute("href");
+  $("timelapse-preview").hidden = true;
+  if (recordingURL) URL.revokeObjectURL(recordingURL);
+  recordingURL = "";
+}
+function resetMedia() {
+  stopLive(); closeRecording(); recordingGeneration++; recordingItems = [];
+  manageInfo = null; manageBusy = recordBusy = enrollmentBusy = false;
+  $("manage-admin").value = ""; $("enrollment-form").reset(); $("discovery-form").reset();
+  $("discovery-results").replaceChildren();
+  $("timelapse-list").replaceChildren();
+  for (const id of ["enroll-error","enroll-route-result","discovery-status","timelapse-error"]) text(id,"");
+  setView("overview");
+}
+function setView(view) {
+  if (!["overview","live","timelapse","enrollment"].includes(view)) return;
+  if (currentView !== view) { stopLive(); closeRecording(); recordingGeneration++; }
+  currentView = view;
+  for (const name of ["overview","live","timelapse","enrollment"]) {
+    $(name+"-view").hidden = name !== view;
+    document.querySelector('[data-view="'+name+'"]').setAttribute("aria-pressed",String(name===view));
+  }
+  $("manage-access").hidden = !["enrollment","timelapse"].includes(view);
+  if (view !== "overview") { $("auto").checked = false; clearTimeout(imageTimer); clearPhoto(); }
+  if (view === "live" && token) { livePaused=false; syncLive(); }
+  if (["enrollment","timelapse"].includes(view) && token) refreshManagement();
+  if (view === "timelapse" && token) { recordingItems=[]; renderRecordings(); refreshTimelapses(); }
+}
+for (const b of document.querySelectorAll("[data-view]")) b.addEventListener("click",()=>setView(b.dataset.view));
+$("add-camera-nav").addEventListener("click",()=>setView("enrollment"));
+$("vpn-nav").addEventListener("click",()=>{setView("overview");refreshVPN();});
+function syncLive() {
+  if (currentView !== "live" || !token || livePaused || document.hidden) return;
+  const ids = new Set(cameras.map(c=>c.camera_id));
+  for (const [id,tile] of liveTiles) if(!ids.has(id)){disposeTile(tile);tile.el.remove();liveTiles.delete(id);}
+  for (const c of cameras) {
+    const id=c.camera_id;
+    if(liveTiles.has(id))continue;
+    const el=document.createElement("article"); el.className="card live-tile";
+    const head=document.createElement("div");head.className="card-header";
+    const title=vpnText("h2",id); const badge=vpnText("span","Connecting","pill neutral");
+    head.append(title,badge);
+    const imageBox=document.createElement("div");imageBox.className="live-image";
+    const image=document.createElement("img");image.alt="Live video from "+id;image.hidden=true;
+    const placeholder=vpnText("div","Waiting for fresh video…","live-placeholder");
+    imageBox.append(image,placeholder);
+    const footer=document.createElement("div");footer.className="card-footer";
+    const last=vpnText("span","Video only");const detail=vpnButton("Camera details",()=>{choose(id);setView("overview");});
+    footer.append(last,detail);el.append(head,imageBox,footer);$("live-grid").append(el);
+    const tile={el,image,placeholder,badge,last,url:"",timer:null,stopped:false};liveTiles.set(id,tile);
+    liveLoop(id,tile,session);
+  }
+  $("live-empty").hidden=ids.size!==0;
+  text("live-pause","Pause all");
+}
+async function liveLoop(id,tile,activeSession) {
+  if(tile.stopped || session!==activeSession || currentView!=="live" || livePaused || document.hidden)return;
+  let delay=170;
+  try {
+    const blob=await api(endpoint("live-frame",id),"GET",true);
+    if(tile.stopped || session!==activeSession)return;
+    const next=URL.createObjectURL(blob), previous=tile.url;
+    tile.url=next;tile.image.src=next;tile.image.hidden=false;tile.placeholder.hidden=true;
+    if(previous)URL.revokeObjectURL(previous);
+    tile.badge.className="pill ready";tile.badge.textContent="Live";
+    tile.last.textContent="Updated "+new Date().toLocaleTimeString();
+  }catch{
+    if(tile.stopped || session!==activeSession)return;
+    if(tile.url)URL.revokeObjectURL(tile.url);
+    tile.url="";tile.image.removeAttribute("src");tile.image.hidden=true;tile.placeholder.hidden=false;
+    tile.badge.className="pill neutral";tile.badge.textContent="Waiting";
+    tile.last.textContent="No fresh frame";delay=1000;
+  }
+  if(!tile.stopped&&session===activeSession)tile.timer=setTimeout(()=>liveLoop(id,tile,activeSession),delay);
+}
+$("live-pause").addEventListener("click",()=>{
+  livePaused=!livePaused;
+  if(livePaused){stopLive();text("live-pause","Resume all");$("live-grid").append(vpnText("p","Live viewing paused.","muted"));}
+  else{stopLive();syncLive();}
+});
+document.addEventListener("visibilitychange",()=>{
+  if(currentView!=="live")return;
+  if(document.hidden)stopLive();else if(!livePaused)syncLive();
+});
+function manageControls(){
+  const admin=!!manageInfo?.admin;
+  $("manage-admin-form").hidden=admin||!manageInfo?.admin_available;
+  text("manage-note",admin?"Unlocked for this tab.":manageInfo?.admin_available?"Use the token in data/vpn-admin-token on the Docker host.":"Admin token unavailable. Check host data permissions.");
+  $("enroll-add").disabled=$("enroll-test").disabled=$("discovery-start").disabled=!admin||!manageInfo?.enrollment||enrollmentBusy;
+  text("enrollment-count",(manageInfo?.camera_count??cameras.length)+" / "+(manageInfo?.camera_limit??8)+" cameras");
+  recordingEstimate();
+  renderRecordings();
+}
+async function refreshManagement(){
+  if(!token||manageBusy)return;
+  const active=session;manageBusy=true;
+  try{
+    const info=await api("/api/management","GET",false,undefined,true);
+    if(active!==session)return;
+    manageInfo=info;manageControls();
+  }catch(e){if(active===session)text("manage-note",e.message);}
+  finally{if(active===session)manageBusy=false;}
+}
+$("manage-admin-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(manageBusy)return;
+  vpnAdmin=$("manage-admin").value.trim();$("manage-admin").value="";
+  await refreshManagement();
+  if(manageInfo?.admin){refreshVPN();}else text("manage-note","Admin token not accepted.");
+});
+$("discovery-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(enrollmentBusy||!manageInfo?.admin)return;
+  const active=session;enrollmentBusy=true;manageControls();
+  $("discovery-results").replaceChildren();text("discovery-status","Checking TCP 6668…");
+  try{
+    const result=await api("/api/enrollment/discover","POST",false,{subnet:$("discovery-subnet").value.trim()},true);
+    if(active!==session)return;
+    for(const ip of result.candidates){
+      $("discovery-results").append(vpnButton(ip,()=>{$("enroll-ip").value=ip;$("enroll-id").focus();}));
+    }
+    text("discovery-status",result.candidates.length?result.candidates.length+" candidate(s). Select an address to fill the form.":"No devices responded. Check subnet routing or enter a known camera IP.");
+  }catch(e){if(active===session)text("discovery-status",e.message);}
+  finally{if(active===session){enrollmentBusy=false;manageControls();}}
+});
+$("enroll-test").addEventListener("click",async()=>{
+  if(enrollmentBusy||!manageInfo?.admin)return;
+  const active=session;enrollmentBusy=true;manageControls();text("enroll-route-result","Testing…");
+  try{
+    const r=await api("/api/enrollment/test","POST",false,{ip:$("enroll-ip").value.trim()},true);
+    if(active===session)text("enroll-route-result",(r.interface||"Unknown interface")+" · "+r.network+" · TCP 6668 "+(r.tcp_6668?"reachable":"unreachable")+". Actual media not verified. This tests the current OS route.");
+  }catch(e){if(active===session)text("enroll-route-result",e.message);}
+  finally{if(active===session){enrollmentBusy=false;manageControls();}}
+});
+$("enrollment-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(enrollmentBusy||!manageInfo?.admin)return;
+  const file=$("enroll-file").files[0]; if(!file||file.size>16384){text("enroll-error","Choose a private credential JSON (max 16 KB).");return;}
+  const active=session;enrollmentBusy=true;manageControls();text("enroll-error","Adding camera…");
+  try{
+    const credentials=JSON.parse(await file.text());
+    if(active!==session)return;
+    $("enroll-file").value="";
+    const result=await api("/api/enrollment/add","POST",false,{
+      id:$("enroll-id").value.trim(),ip:$("enroll-ip").value.trim(),route:$("enroll-route").value,
+      codec:$("enroll-codec").value,detection_interval:Number($("enroll-interval").value),
+      motion:$("enroll-motion").checked,cry:$("enroll-cry").checked,credentials
+    },true);
+    if(active!==session)return;
+    $("enrollment-form").reset();
+    cameras=await api("/api/cameras");
+    if(active!==session)return;
+    if(!selected)choose(result.camera_id);
+    showStatus();refreshVPN();refreshManagement();
+    text("enroll-error",result.warning||"Added "+result.camera_id+". Open Live view to confirm fresh video.");
+  }catch(e){if(active===session)text("enroll-error",e instanceof SyntaxError?"Credential file is not valid JSON.":e.message);}
+  finally{if(active===session){$("enroll-file").value="";enrollmentBusy=false;manageControls();}}
+});
+function recordingEstimate(){
+  const interval=Number($("timelapse-interval").value),duration=Number($("timelapse-duration").value),fps=Number($("timelapse-fps").value);
+  const frames=Math.ceil(duration/interval), valid=frames<=1440;
+  text("timelapse-estimate",valid?"Up to "+frames+" frames • "+(frames/fps).toFixed(1)+" seconds playback":"Too many frames. Increase the capture interval or reduce duration (max 1,440 frames).");
+  $("timelapse-start").disabled=!selected||!manageInfo?.admin||!manageInfo?.timelapses||recordBusy||!valid||recordingItems.some(r=>["recording","encoding"].includes(r.state));
+}
+for(const id of ["timelapse-interval","timelapse-duration","timelapse-fps"])$(id).addEventListener("change",recordingEstimate);
+function renderRecordings(){
+  const list=$("timelapse-list");list.replaceChildren();
+  text("timelapse-camera",selected?"Camera: "+selected:"Select a camera");
+  $("timelapse-empty").hidden=recordingItems.length!==0;
+  for(const r of recordingItems){
+    const row=document.createElement("div");row.className="recording-row";
+    const left=document.createElement("div");
+    left.append(vpnText("strong",time(r.started_at)),vpnText("small",r.frames+" frames · "+r.interval_seconds+"s interval · "+r.state+(r.skipped?" · "+r.skipped+" skipped":"")+(r.bytes?" · "+(r.bytes/1048576).toFixed(1)+" MB":"")));
+    if(r.error)left.append(vpnText("small",r.error));
+    const actions=document.createElement("div");actions.className="media-actions";
+    if(r.state==="complete")actions.append(vpnButton("Play / download",()=>openRecording(r.id)));
+    if(r.state==="recording")actions.append(vpnButton("Finish",()=>recordAction(r.id,"finish"),!!manageInfo?.admin&&!recordBusy));
+    else if(r.state!=="encoding")actions.append(vpnButton("Delete",()=>{if(confirm("Delete this local timelapse permanently?"))recordAction(r.id,"delete");},!!manageInfo?.admin&&!recordBusy));
+    row.append(left,actions);list.append(row);
+  }
+  recordingEstimate();
+}
+async function refreshTimelapses(){
+  if(!token||!selected||currentView!=="timelapse")return;
+  const active=session, cid=selected, gen=++recordingGeneration;
+  try{
+    const items=await api(endpoint("timelapses",cid),"GET",false,undefined,true);
+    if(active===session&&cid===selected&&gen===recordingGeneration&&currentView==="timelapse"){recordingItems=items;renderRecordings();}
+  }catch(e){if(active===session&&gen===recordingGeneration)text("timelapse-error",e.message);}
+}
+$("timelapse-refresh").addEventListener("click",()=>{text("timelapse-error","");refreshTimelapses();});
+$("timelapse-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(recordBusy||!manageInfo?.admin||$("timelapse-start").disabled)return;
+  const active=session,cid=selected;recordBusy=true;recordingEstimate();text("timelapse-error","");
+  try{
+    await api(endpoint("timelapses",cid),"POST",false,{interval_seconds:Number($("timelapse-interval").value),
+      duration_seconds:Number($("timelapse-duration").value),fps:Number($("timelapse-fps").value)},true);
+  }catch(e){if(active===session&&cid===selected)text("timelapse-error",e.message);}
+  finally{if(active===session){recordBusy=false;refreshTimelapses();recordingEstimate();}}
+});
+async function recordAction(id,action){
+  if(recordBusy||!manageInfo?.admin)return;
+  const active=session,cid=selected;recordBusy=true;renderRecordings();
+  try{
+    await api(endpoint("timelapses",cid)+"/"+id+(action==="finish"?"/finish":""),action==="finish"?"POST":"DELETE",false,undefined,true);
+    if(active===session&&action==="delete")closeRecording();
+  }catch(e){if(active===session&&cid===selected)text("timelapse-error",e.message);}
+  finally{if(active===session){recordBusy=false;refreshTimelapses();renderRecordings();}}
+}
+async function openRecording(id){
+  closeRecording();
+  const active=session,cid=selected,gen=recordingLoad;
+  text("timelapse-error","Loading local MP4…");
+  try{
+    const r=await fetch(endpoint("timelapses",cid)+"/"+id+"/video",{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",signal:controller.signal});
+    if(r.status===401){if(active===session)lock("Invalid or expired token.");return;}
+    if(!r.ok||!r.headers.get("content-type")?.startsWith("video/mp4"))throw new Error("Recording unavailable");
+    const blob=await r.blob();
+    if(active!==session||cid!==selected||gen!==recordingLoad||currentView!=="timelapse")return;
+    recordingURL=URL.createObjectURL(blob);
+    $("timelapse-video").src=recordingURL;$("timelapse-download").href=recordingURL;
+    $("timelapse-download").download=cid+"-"+id+".mp4";$("timelapse-preview").hidden=false;
+    text("timelapse-error","");
+  }catch(e){if(active===session&&gen===recordingLoad)text("timelapse-error","Unable to load recording.");}
+}
+$("timelapse-close").addEventListener("click",closeRecording);

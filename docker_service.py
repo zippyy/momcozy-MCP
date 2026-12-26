@@ -30,9 +30,12 @@ from llm_inference import LLMService, LLMError, parse_settings as llm_settings
 from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAULT_MODEL, validate_region
 from vpn_access import vpn_hosts, route_check
 from vpn_panel import VPNPanel
+from camera_media import (Timelapses, Discovery, private_dir, private_json,
+                          private_ipv4, validate_credentials, MAX_CAMERAS)
 
 LOG = logging.getLogger("momcozy")
 CONFIG = Path("/config")
+DATA = Path("/data")
 BRIDGE = "/usr/local/bin/bm04-lan"
 WARNING = "General person detection; not validated for infants, sleep safety, breathing or medical decisions."
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,39}\Z")
@@ -61,42 +64,112 @@ class Camera:
     codec: str
     interval: int
     port: int
+    motion: bool = False
+    cry: bool = False
+    managed: bool = False
 
 
-def read_config(root=CONFIG):
+def camera_from_entry(c, path, keys, index, managed=False):
+    name = c["id"]
+    addr = private_ipv4(c["ip"])
+    if not isinstance(name, str) or not ID.fullmatch(name):
+        raise ValueError("Invalid camera alias")
+    validate_credentials(keys)
+    codec = c.get("codec", "hevc")
+    interval = c.get("detection_interval", 0)
+    if codec not in ("hevc", "h264") or type(interval) is not int or not 0 <= interval <= 3600:
+        raise ValueError("Invalid codec or detection interval (0 or 1–3600 seconds)")
+    port = c.get("bridge_port", 8765 + index)
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("Invalid bridge port")
+    motion, cry = c.get("motion", False), c.get("cry", False)
+    if type(motion) is not bool or type(cry) is not bool:
+        raise ValueError("Feature flags must be booleans")
+    return Camera(name, addr, path, codec, interval, port, motion, cry, managed)
+
+
+def check_distinct(cameras, camera, keys):
+    if len(cameras) >= MAX_CAMERAS:
+        raise ValueError("Maximum eight cameras")
+    for other in cameras:
+        if camera.id == other.id or camera.ip == other.ip or camera.port == other.port:
+            raise ValueError("Camera alias, address and bridge port must be unique")
+        if json.loads(other.credentials.read_text())["device_id"] == keys["device_id"]:
+            raise ValueError("Duplicate camera credentials")
+
+
+def read_config(root=CONFIG, enrolled_root=None):
     raw = json.loads(private_file(root, "cameras.json").read_text())
     cs = raw["cameras"]
-    if not isinstance(cs, list) or not 1 <= len(cs) <= 8:
-        raise ValueError("Configure between one and eight cameras")
+    if not isinstance(cs, list) or len(cs) > MAX_CAMERAS:
+        raise ValueError("Configure up to eight cameras")
     cameras = []
-    seen, addresses, devices, ports = set(), set(), set(), set()
     for i, c in enumerate(cs):
-        name = c["id"]
-        addr = ipaddress.IPv4Address(c["ip"])
-        if not isinstance(name, str) or not ID.fullmatch(name) or name in seen:
-            raise ValueError("Invalid or duplicate camera alias")
-        if not any(addr in net for net in RFC1918) or addr in addresses:
-            raise ValueError("Unique private IPv4 camera addresses required")
         path = private_file(root, c["credentials"])
         keys = json.loads(path.read_text())
-        if not all(isinstance(keys.get(k), str) and keys[k] for k in ("device_id", "local_key", "p2p_password", "uid")) or len(keys["local_key"].encode()) != 16:
-            raise ValueError("Incomplete camera credential file")
-        if keys["device_id"] in devices:
-            raise ValueError("Duplicate camera credentials")
-        codec = c.get("codec", "hevc")
-        interval = c.get("detection_interval", 0)
-        if codec not in ("hevc", "h264") or type(interval) is not int or not (interval == 0 or 1 <= interval <= 3600):
-            raise ValueError("Invalid codec or detection interval (0 or 1–3600 seconds)")
-        bridge_port = c.get("bridge_port", 8765 + i)
-        if type(bridge_port) is not int or not 1024 <= bridge_port <= 65535 or bridge_port in ports:
-            raise ValueError("Bridge ports must be unique integers between 1024 and 65535")
-        seen.add(name)
-        addresses.add(addr)
-        devices.add(keys["device_id"])
-        ports.add(bridge_port)
-        cameras.append(Camera(name, str(addr), path, codec, interval, bridge_port))
+        camera = camera_from_entry(c, path, keys, i)
+        check_distinct(cameras, camera, keys)
+        cameras.append(camera)
+    if enrolled_root is not None:
+        enrolled_root = private_dir(enrolled_root)
+        for path in sorted(enrolled_root.glob("*.json")):
+            path = private_file(enrolled_root, path.name)
+            keys = json.loads(path.read_text())
+            entry = keys["camera"]
+            if entry.get("id") + ".json" != path.name or "bridge_port" not in entry:
+                raise ValueError("Invalid enrolled camera record")
+            camera = camera_from_entry(entry, path, keys, len(cameras), managed=True)
+            check_distinct(cameras, camera, keys)
+            cameras.append(camera)
     return cameras
 
+
+class Enrollment:
+    """Import an owner's existing credential JSON; never return or log secrets."""
+    def __init__(self, root, cameras, port, launch):
+        self.root = private_dir(root)
+        self.cameras = cameras
+        self.port = port
+        self.launch = launch
+        self.discovery = Discovery()
+
+    def add(self, raw):
+        if not isinstance(raw, dict) or set(raw) != {
+            "id", "ip", "codec", "detection_interval", "motion", "cry", "credentials", "route"
+        }:
+            raise ValueError("Incomplete camera enrollment request")
+        name = raw["id"]
+        if not isinstance(name, str) or not ID.fullmatch(name):
+            raise ValueError("Camera alias must be 1–40 letters, digits, underscores or dashes")
+        keys = validate_credentials(raw["credentials"])
+        configs = [c.cfg for c in self.cameras.values()]
+        if len(configs) >= MAX_CAMERAS:
+            raise ValueError("Maximum eight cameras")
+        used = {c.port for c in configs} | {self.port}
+        port = None
+        for candidate in range(8765, 8865):
+            if candidate in used:
+                continue
+            try:
+                check_bridge_port(candidate)
+                port = candidate
+                break
+            except OSError:
+                continue
+        if port is None:
+            raise RuntimeError("No available bridge port")
+        path = self.root / (name + ".json")
+        if path.exists() or path.is_symlink():
+            raise ValueError("Camera alias already exists")
+        entry = {k: raw[k] for k in ("id", "ip", "codec", "detection_interval", "motion", "cry")}
+        entry["bridge_port"] = port
+        camera = camera_from_entry(entry, path, keys, len(configs), managed=True)
+        check_distinct(configs, camera, keys)
+        private_json(path, keys | {"camera": entry})
+        # Keep a durable record even if the host is temporarily unable to start the bridge.
+        # Startup will retry it on the next service restart.
+        self.launch(camera)
+        return {"camera_id": camera.id, "ip": camera.ip, "bridge_port": camera.port}
 
 def check_bridge_port(port):
     """Match Go's TCP listener reuse behavior while rejecting a live listener."""
@@ -242,7 +315,7 @@ class CameraRuntime:
         self.thread = threading.Thread(target=self.supervise, daemon=True)
         self.thread.start()
         if self.cfg.interval and detector.available():
-            self.frame_cache.thread.start()
+            self.frame_cache.ensure(persistent=True)
         if self.cfg.interval:
             self.detector_thread = threading.Thread(target=self.continuous, args=(detector,), daemon=True)
             self.detector_thread.start()
@@ -352,7 +425,7 @@ DASHBOARD_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 }
 DASHBOARD_FILES = {
     "/": ("index.html", "text/html"),
@@ -362,9 +435,11 @@ DASHBOARD_FILES = {
 
 
 class BearerApp:
-    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None):
+    def __init__(self, inner, token, cameras, detector, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None):
         self.llm = llm
         self.vpn = vpn
+        self.enrollment = enrollment
+        self.timelapses = timelapses
         self.inner = inner
         self.token = token
         self.cameras = cameras
@@ -450,11 +525,106 @@ class BearerApp:
         except (RuntimeError, OSError):
             return reply({"error": "VPN command or persistence failed; check the managed client"}, 503)
 
+    async def management_api(self, scope, path, method, receive):
+        def reply(data, code=200):
+            return JSONResponse(data, status_code=code, headers=DASHBOARD_HEADERS)
+        admin = bool(self.vpn and self.vpn.admin(scope))
+        if path == "/api/management" and method == "GET":
+            return reply({"admin": admin, "admin_available": bool(self.vpn and self.vpn.admin_token),
+                          "enrollment": self.enrollment is not None,
+                          "timelapses": self.timelapses is not None,
+                          "camera_count": len(self.cameras), "camera_limit": MAX_CAMERAS})
+        if path.startswith("/api/enrollment/"):
+            if not admin:
+                return reply({"error": "Admin token required"}, 403)
+            if self.enrollment is None:
+                return reply({"error": "Enrollment unavailable"}, 503)
+            if method != "POST":
+                return reply({"error": "Method not allowed"}, 405)
+            try:
+                raw = await self.read_body(receive, 16384)
+                if path == "/api/enrollment/test" and set(raw) == {"ip"}:
+                    return reply(await run_in_threadpool(route_check, private_ipv4(raw["ip"])))
+                if path == "/api/enrollment/discover" and set(raw) == {"subnet"}:
+                    return reply({"candidates": await run_in_threadpool(self.enrollment.discovery.scan, raw["subnet"])})
+                if path == "/api/enrollment/add":
+                    mode = raw.get("route")
+                    if mode not in ("auto", "lan", "tailscale", "zerotier"):
+                        raise ValueError("Choose a valid camera network")
+                    if mode != "auto" and not self.vpn.camera_routes.available:
+                        return reply({"error": "Camera routing service unavailable; choose Auto or start camera-routing"}, 503)
+                    result = self.enrollment.add(raw)
+                    if mode != "auto":
+                        try:
+                            await self.vpn.camera_routes.save(result["camera_id"], mode)
+                        except (OSError, RuntimeError, ValueError):
+                            result["warning"] = "Camera added; route preference not saved. Set it in Network & VPN."
+                    return reply(result, 201)
+                return reply({"error": "Unknown enrollment action"}, 404)
+            except ValueError as exc:
+                # Only our validation messages are returned; JSON/IP exceptions can contain input.
+                message = str(exc)
+                if not message.startswith(("Enter a private", "Invalid camera", "Incomplete camera",
+                        "Camera alias", "Import a camera", "Credentials require", "Local key",
+                        "Maximum eight", "Camera alias, address", "Duplicate camera", "Invalid codec",
+                        "Invalid bridge", "Feature flags", "Choose a valid")):
+                    message = "Invalid enrollment request"
+                return reply({"error": message}, 400)
+            except (OSError, RuntimeError, KeyError, TypeError):
+                return reply({"error": "Enrollment or discovery unavailable; check data permissions and routing"}, 503)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/timelapses(?:/([0-9a-f]{24})(?:/(video|finish))?)?", path)
+        if not match or match[1] not in self.cameras:
+            return reply({"error": "Unknown camera or endpoint"}, 404)
+        if not self.timelapses:
+            return reply({"error": "Timelapses unavailable"}, 503)
+        cid, rid, action = match.groups()
+        try:
+            if method == "GET" and rid is None:
+                return reply(await run_in_threadpool(self.timelapses.list, cid))
+            if method == "GET" and rid and action == "video":
+                video = await run_in_threadpool(self.timelapses.video, cid, rid)
+                return FileResponse(video, media_type="video/mp4", headers=DASHBOARD_HEADERS)
+            if not admin:
+                return reply({"error": "Admin token required"}, 403)
+            if method == "POST" and rid is None:
+                raw = await self.read_body(receive, 1024)
+                return reply(await run_in_threadpool(self.timelapses.start, cid, raw), 201)
+            if method == "POST" and rid and action == "finish":
+                return reply(await run_in_threadpool(self.timelapses.finish, cid, rid))
+            if method == "DELETE" and rid and action is None:
+                await run_in_threadpool(self.timelapses.delete, cid, rid)
+                return reply({"deleted": True})
+            return reply({"error": "Method not allowed"}, 405)
+        except ValueError as exc:
+            # Validation errors in Timelapses are fixed strings; don't echo malformed JSON.
+            if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+                return reply({"error": "Invalid recording request"}, 400)
+            return reply({"error": str(exc)}, 400)
+        except (OSError, RuntimeError, TypeError):
+            return reply({"error": "Recording unavailable; check local storage"}, 503)
+
+    @staticmethod
+    async def read_body(receive, limit):
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                raise ValueError("Request interrupted")
+            body.extend(message.get("body", b""))
+            if len(body) > limit:
+                raise ValueError("Request too large")
+            if not message.get("more_body"):
+                break
+        value = json.loads(body)
+        if not isinstance(value, dict):
+            raise ValueError("Invalid request")
+        return value
+
     async def dashboard_api(self, path, method, receive):
         if path == "/api/cameras" and method == "GET":
-            statuses = await run_in_threadpool(lambda: [c.status() for c in self.cameras.values()])
+            statuses = await run_in_threadpool(lambda: [c.status() for c in list(self.cameras.values())])
             return JSONResponse(statuses, headers=DASHBOARD_HEADERS)
-        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events|region|llm)", path)
+        match = re.fullmatch(r"/api/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(snapshot|detections|detect|activity|events|region|llm|live-frame)", path)
         if not match or match[1] not in self.cameras:
             return JSONResponse({"error": "Unknown camera or endpoint"}, status_code=404, headers=DASHBOARD_HEADERS)
         camera = self.cameras[match[1]]
@@ -525,6 +695,12 @@ class BearerApp:
                 fn = self.activity.current if action == "activity" else self.activity.recent
                 result = await run_in_threadpool(fn, match[1])
                 return JSONResponse(result, headers=DASHBOARD_HEADERS)
+            if action == "live-frame":
+                camera.frame_cache.ensure(live=True)
+                jpg = camera.frame_cache.latest(max_age=2)
+                if jpg is None:
+                    return JSONResponse({"error": "Waiting for fresh live frames"}, status_code=503, headers=DASHBOARD_HEADERS)
+                return Response(jpg, media_type="image/jpeg", headers=DASHBOARD_HEADERS)
             if action == "snapshot":
                 jpg = await run_in_threadpool(camera.snapshot)
                 return Response(jpg, media_type="image/jpeg", headers=DASHBOARD_HEADERS)
@@ -565,6 +741,8 @@ class BearerApp:
         if path.startswith("/api/"):
             response = (await self.vpn_api(scope, path, method, receive)
                         if path == "/api/vpn" or path.startswith("/api/vpn/")
+                        else await self.management_api(scope, path, method, receive)
+                        if path == "/api/management" or path.startswith("/api/enrollment/") or "/timelapses" in path
                         else await self.dashboard_api(path, method, receive))
             return await response(scope, receive, send)
         if path == "/healthz" and method == "GET":
@@ -572,7 +750,7 @@ class BearerApp:
         return await self.inner(scope, receive, send)
 
 
-def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None):
+def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regions=None, llm=None, vpn=None, enrollment=None, timelapses=None):
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=["127.0.0.1:*", "localhost:*", *allowed_hosts],
@@ -588,7 +766,7 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
     @mcp.tool()
     def list_cameras() -> list[dict]:
         """List configured camera aliases and current stream readiness."""
-        return [c.status() for c in cameras.values()]
+        return [c.status() for c in list(cameras.values())]
 
     @mcp.tool()
     def get_camera_status(camera_id: str) -> dict:
@@ -645,7 +823,7 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
             get(camera_id)
             return llm.info(camera_id)
 
-    app = BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm, vpn)
+    app = BearerApp(mcp.streamable_http_app(), token, cameras, detector, port, allowed_hosts, activity, regions, llm, vpn, enrollment, timelapses)
     if vpn:
         original_hosts = set(app.allowed_hosts)
         live_security = mcp.settings.transport_security
@@ -674,7 +852,7 @@ def main():
                                          headers={"Authorization": "Bearer " + token.decode()})
             with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=3) as resp:
                 return 0 if resp.status == 200 else 1
-        configs = read_config()
+        configs = read_config(enrolled_root=DATA / "enrolled-cameras")
         if args.check_routes:
             results = [{"camera_id": c.id, **route_check(c.ip)} for c in configs]
             print(json.dumps(results, indent=2))
@@ -684,6 +862,9 @@ def main():
         flags, thresholds, mqtt_config, push_config = ce.settings(
             raw_features, [c.id for c in configs],
             lambda name: private_file(CONFIG, name).read_text().strip())
+        for c in configs:
+            if c.managed and c.id not in raw_features.get("cameras", {}):
+                flags[c.id] = {"motion": c.motion, "cry": c.cry}
     except Exception:
         if args.healthcheck:
             return 1
@@ -760,7 +941,30 @@ def main():
     except (OSError, ValueError):
         vpn = None
         LOG.warning("VPN panel unavailable; check data permissions and legacy VPN settings")
-    app = make_app(cameras, detector, token, port, hosts, activity, regions, llm, vpn)
+    def launch_camera(cfg):
+        runtime = CameraRuntime(cfg, database, activity, regions)
+        activity.add_camera(cfg, {"motion": cfg.motion, "cry": cfg.cry})
+        regions.add_camera(cfg.id)
+        cameras[cfg.id] = runtime
+        runtime.start(detector)
+        for kind in ("motion", "cry"):
+            if getattr(cfg, kind):
+                worker = ce.ActivityWorker(runtime, kind, activity, thresholds)
+                workers.append(worker)
+                worker.start()
+        if mqtt and mqtt.client.is_connected():
+            try:
+                activity.republish(mqtt)
+            except Exception:
+                LOG.warning("MQTT discovery refresh failed for %s", cfg.id)
+    enrollment = Enrollment(DATA / "enrolled-cameras", cameras, port, launch_camera)
+    try:
+        timelapses = Timelapses(DATA / "timelapses", cameras)
+    except (OSError, ValueError):
+        LOG.warning("Timelapse storage unavailable; other camera features continue")
+        timelapses = None
+    app = make_app(cameras, detector, token, port, hosts, activity, regions, llm, vpn,
+                   enrollment, timelapses)
     if not detector.available():
         LOG.warning("Person model not installed; detection tools will report unavailable")
     try:
@@ -774,6 +978,7 @@ def main():
         if llm: llm.start()
         uvicorn.run(app, host=bind, port=port, access_log=False, timeout_graceful_shutdown=20)
     finally:
+        if timelapses: timelapses.stop()
         if llm: llm.stop()
         for camera in cameras.values():
             camera.stop.set()
