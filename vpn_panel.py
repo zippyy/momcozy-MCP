@@ -61,9 +61,106 @@ def private_write(path, value):
             os.unlink(name)
 
 
+def route_request(routes):
+    """Send only a bounded map of configured IPv4 camera destinations."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(12)
+            sock.connect("/run/momcozy-routing/routes.sock")
+            sock.sendall(json.dumps({"routes": routes}).encode() + b"\n")
+            with sock.makefile("rb") as stream:
+                data = json.loads(stream.readline(16385))
+        if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(data.get("result"), dict):
+            raise RuntimeError("Camera route policy rejected")
+        return data["result"]
+    except (OSError, ValueError, KeyError):
+        raise RuntimeError("Camera routing service unavailable") from None
+
+
+class CameraRoutes:
+    MODES = ("auto", "lan", "tailscale", "zerotier")
+
+    def __init__(self, data, cameras):
+        self.path = Path(data) / "camera-routes.json"
+        self.cameras = cameras
+        self.desired = {}
+        self.results = {}
+        self.available = False
+        self.lock = asyncio.Lock()
+        self.task = None
+        if self.path.exists():
+            try:
+                raw = json.loads(self.path.read_text())
+                if not isinstance(raw, dict):
+                    raise ValueError()
+                for cid, entry in raw.items():
+                    if cid in cameras and isinstance(entry, dict) and entry.get("ip") == cameras[cid].cfg.ip and entry.get("mode") in self.MODES[1:]:
+                        self.desired[cid] = entry["mode"]
+            except (OSError, ValueError):
+                LOG.warning("Invalid camera route preferences; using automatic routing")
+
+    def payload(self, desired):
+        return {self.cameras[cid].cfg.ip: mode for cid, mode in desired.items()}
+
+    async def apply(self, desired):
+        result = await asyncio.to_thread(route_request, self.payload(desired))
+        next_results = {cid: result.get(self.cameras[cid].cfg.ip, {}) for cid in desired}
+        if any(r.get("mode") != desired[cid] for cid, r in next_results.items()):
+            raise RuntimeError("Incomplete camera route result")
+        return next_results
+
+    def publish(self, desired, results):
+        was_available = self.available
+        old = self.results
+        old_desired = self.desired
+        self.results = results
+        self.desired = desired
+        self.available = True
+        for cid in set(old_desired) | set(desired):
+            if not was_available or old.get(cid) != results.get(cid) or old_desired.get(cid) != desired.get(cid):
+                self.cameras[cid].request_restart()
+
+    async def loop(self):
+        while True:
+            async with self.lock:
+                try:
+                    self.publish(self.desired, await self.apply(self.desired))
+                except (RuntimeError, OSError):
+                    self.available = False
+            await asyncio.sleep(5)
+
+    async def save(self, cid, mode):
+        if not isinstance(cid, str) or cid not in self.cameras or mode not in self.MODES:
+            raise ValueError("Invalid camera routing preference")
+        async with self.lock:
+            desired = dict(self.desired)
+            if mode == "auto":
+                desired.pop(cid, None)
+            else:
+                desired[cid] = mode
+            results = await self.apply(desired)
+            try:
+                private_write(self.path, json.dumps({cid: {"ip": self.cameras[cid].cfg.ip, "mode": value}
+                                                     for cid, value in desired.items()}) + "\n")
+            except OSError:
+                # Revert the kernel policy if persisting the new choice fails.
+                await self.apply(self.desired)
+                raise
+            self.publish(desired, results)
+
+    def info(self):
+        return {"available": self.available, "cameras": {
+            cid: {"mode": self.desired.get(cid, "auto"),
+                  "state": (self.results.get(cid, {}).get("state", "pending") if self.available else "manager unavailable")
+                           if cid in self.desired else "automatic",
+                  "interface": self.results.get(cid, {}).get("interface") if self.available else None}
+            for cid in self.cameras}}
+
+
 class VPNPanel:
-    def __init__(self, data, port, bind="127.0.0.1", legacy=""):
+    def __init__(self, data, port, bind="127.0.0.1", legacy="", cameras=None):
         self.data = Path(data)
+        self.camera_routes = CameraRoutes(data, cameras or {})
         self.port = port
         self.legacy = vpn_ips(legacy)
         self.editable = bind == "127.0.0.1" and not self.legacy
@@ -119,9 +216,12 @@ class VPNPanel:
 
     def start(self):
         self.reconcile()
+        self.camera_routes.task = asyncio.create_task(self.camera_routes.loop())
 
     async def stop(self):
         tasks = list(self.tasks.values())
+        if self.camera_routes.task:
+            tasks.append(self.camera_routes.task)
         for task in tasks:
             task.cancel()
         for relay in self.relays.values():
@@ -168,4 +268,4 @@ class VPNPanel:
                 "addresses": [{"ip": ip, "provider": p} for ip, p in sorted(addresses.items())],
                 "selected": self.legacy if self.legacy else self.desired,
                 "active": sorted(self.active), "legacy": bool(self.legacy),
-                "editable": self.editable, "port": self.port}
+                "editable": self.editable, "port": self.port, "camera_routes": self.camera_routes.info()}

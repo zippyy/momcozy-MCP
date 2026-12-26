@@ -40,3 +40,6 @@
 !test_vpn_panel.py
 !vpn/
 !vpn/vpn_agent.py
+
+!test_camera_routes.py
+!vpn/route_agent.py

@@ -30,7 +30,36 @@ Keep this token private; it is not a Tailscale or ZeroTier key. It is held in th
 - **Tailscale:** click Connect / authorize, follow the private Tailscale login link, then refresh. Accept approved subnet routes if needed. Log out revokes this managed node's session.
 - **ZeroTier:** enter the 16-digit network ID and click Join; approve the displayed node in your controller, then refresh. Managed routes can be toggled per network. Joining disables default, global and DNS acceptance. Leave removes membership.
 - **Dashboard & MCP access:** select one or both assigned VPN IPv4 addresses and save. The authenticated application starts interface-bound listeners; the private `data/vpn-access.json` persists the selected addresses. Refresh to see listener status and URLs; append `/mcp` to the dashboard address for MCP. No raw media port is exposed. A missing interface fails closed and the listener retries. Removing access or logging out can disconnect the current dashboard, so keep a local session/SSH available.
-- **Remote camera route test:** pick an existing configured camera and verify the selected interface/UDP source and TCP signalling reachability. Actual fresh frames are still required to prove remote UDP media works.
+- **Camera routing:** pick an existing configured camera, choose Auto, Direct LAN, Tailscale, or ZeroTier, and save. This restarts only that camera's bridge when its route changes. Test the route to see the selected interface/UDP source and TCP signalling reachability. Actual fresh frames are still required to prove UDP media works.
+
+### Keep local cameras reachable while accepting remote subnets
+
+Tailscale's Linux policy table (normally table 52) can take precedence even when the camera's own LAN is reachable through the normal host route. For example, an advertised `192.168.0.0/24` can redirect a local nursery at `192.168.0.148` into Tailscale. Do not disable all subnet routes merely to fix this.
+
+The optional `camera-routing` container starts with either managed VPN profile. For existing native clients, start it without duplicate VPN agents:
+
+```sh
+docker compose --profile camera-routing up -d --build momcozy camera-routing
+```
+
+In the dashboard's Camera routing section, use **Direct LAN** for a local camera, **Auto** for normal OS routing, or select the particular remote VPN. Direct LAN uses the best non-overlay route in the main routing table (including the VM's ordinary gateway). Tailscale uses its existing specific subnet route in table 52; ZeroTier uses its existing specific managed route in the main table. The selector does not invent missing remote routes, use an exit node, or translate overlapping camera addresses. An explicitly selected network with no matching path remains unreachable while the policy manager runs; select Auto to clear the preference. Multiple cameras must still have distinct private IPv4 addresses.
+
+The nonroot app persists preferences to private `data/camera-routes.json`. A narrow Unix socket delivers only exact configured camera destinations to the dedicated NET_ADMIN routing container. It installs host-specific /32 policies using reserved priority 5190, routing table 42701 and protocol 242, leaves existing VPN and main routes intact, and checks for conflicting host policy. On shutdown or after the app stops renewing the configuration, it removes its own policies; the usual host routes then apply. Run it only in the dedicated VM/network namespace. A missing or stopped manager is reported in the dashboard. Do not rely on explicit preferences unless the route manager is running.
+
+For short-term troubleshooting on the managed Linux namespace, an exact rule such as this can bypass Tailscale for the affected camera when the **main table** already has a correct LAN route:
+
+```sh
+docker compose exec -T tailscale ip -4 rule add pref 5200 to 192.168.0.148/32 lookup main
+docker compose exec -T momcozy python /app/docker_service.py --check-routes
+```
+
+After saving Direct LAN in the dashboard and verifying it, remove only that temporary rule if you added it:
+
+```sh
+docker compose exec -T tailscale ip -4 rule del pref 5200 to 192.168.0.148/32 lookup main
+```
+
+The app's own priority is 5190, separate from this temporary diagnostic. Confirm fresh live video after routing changes.
 
 For dashboard-controlled access keep `MOMCOZY_BIND=127.0.0.1`. If you previously configured `MOMCOZY_VPN_IPS` and the legacy relay, stop that relay and remove the variable from your private `.env` (preserve all other settings), then recreate the app. The panel will not override legacy settings. Existing native agents remain read-only in the panel; manage native enrollment and route policy on the host. The CLI alternatives below still work.
 
@@ -103,7 +132,7 @@ Add each camera to your existing private `config/cameras.json` using its actual 
 }
 ```
 
-Append the entry to the existing cameras array, not as a replacement. The OS selects the path per destination. No special protocol, port, or model field is necessary. Cameras at different locations need distinct addresses in non-overlapping subnets. Do not advertise the same destination via both networks unless you deliberately manage routing priority/failover; a VPN route can override a directly connected LAN route. Overlapping subnets are not automatically translated by this project.
+Append the entry to the existing cameras array, not as a replacement. The OS selects the path per destination by default; the dashboard's optional per-camera route preference can override an overlapping route. No special protocol, port, or model field is necessary. Cameras at different locations need distinct addresses in non-overlapping subnets. Do not advertise the same destination via both networks unless you deliberately manage routing priority/failover; a VPN route can override a directly connected LAN route. Overlapping subnets are not automatically translated by this project.
 
 **Important: TCP reachability is not enough.** The camera must also be able to reach the address and ephemeral UDP port advertised by the host (often its Tailscale or ZeroTier IPv4). Some subnet-router NAT setups allow outgoing TCP but do not permit unsolicited reverse UDP to that address. Prefer bidirectional routing with a correct return route on the camera's LAN gateway via the subnet router. On Tailscale, a Linux subnet router can disable subnet-route SNAT if required, but that requires appropriate return routes and firewall rules; do not blindly change a working network. With ZeroTier, use properly routed networks rather than relying on MASQUERADE alone if the return path fails. Limit firewall and overlay policy to the host and specific camera addresses, TCP 6668 and negotiated bidirectional UDP; do not expose ports to the internet.
 
@@ -170,7 +199,7 @@ For dashboard-managed access, uncheck the selected addresses and save. To stop o
 docker compose --profile vpn-dashboard stop vpn-dashboard
 ```
 
-To stop a managed VPN client (remote cameras on its routes will disconnect):
+To remove explicit camera routing preferences, select Auto for each camera. To stop the routing service and return to normal host routing, stop `camera-routing`. To stop a managed VPN client (remote cameras on its routes will disconnect):
 
 ```sh
 docker compose --profile tailscale stop tailscale

@@ -454,7 +454,8 @@ function resetVPN() {
   $("vpn-admin-form").hidden = false; $("ts-controls").hidden = $("zt-controls").hidden = true;
   $("ts-auth").hidden = true; $("ts-auth").removeAttribute("href");
   $("zt-networks").replaceChildren(); $("vpn-access-list").replaceChildren(); $("vpn-camera").replaceChildren();
-  $("vpn-save").disabled = true;
+  $("vpn-save").disabled = $("vpn-camera-save").disabled = true;
+  $("vpn-camera-mode").value = "auto"; text("vpn-camera-route-status","");
   for (const id of ["ts-addresses","zt-addresses","ts-note","zt-note","vpn-access-note","vpn-error","vpn-route-result"]) text(id,"");
 }
 function vpnButton(label, callback, enabled=true) {
@@ -524,7 +525,32 @@ function renderVPN(info) {
   $("vpn-camera").replaceChildren(...cameras.map(c=>new Option(c.camera_id,c.camera_id)));
   if(cameras.some(c=>c.camera_id===old)) $("vpn-camera").value=old;
   $("vpn-route").disabled=!cameras.length;
+  renderCameraRoute();
 }
+function renderCameraRoute() {
+  const routes=vpnData?.camera_routes;
+  const cid=$("vpn-camera").value;
+  const current=routes?.cameras?.[cid];
+  $("vpn-camera-mode").value=current?.mode || "auto";
+  const editable=!!(routes?.available && vpnData?.admin && cid);
+  $("vpn-camera-mode").disabled=$("vpn-camera-save").disabled=!editable;
+  text("vpn-camera-route-status",!routes?.available ? "Camera routing service unavailable. Start the camera-routing Compose service." :
+    !vpnData.admin ? "Unlock VPN administration to change routing." :
+    "Saved: "+$("vpn-camera-mode").selectedOptions[0].textContent+" · "+(current?.state || "automatic")+
+      (current?.interface?" via "+current.interface:"")+". Changing a camera route restarts only that camera's bridge.");
+}
+$("vpn-camera").addEventListener("change",renderCameraRoute);
+$("vpn-camera-save").addEventListener("click",async()=>{
+  if(vpnBusy || !vpnData?.admin || $("vpn-camera-save").disabled)return;
+  const current=session, camera_id=$("vpn-camera").value, mode=$("vpn-camera-mode").value;
+  vpnBusy=true; $("vpn-camera-save").disabled=true;
+  text("vpn-error","Applying camera route…");
+  try {
+    const result=await api("/api/vpn/camera-route","POST",false,{camera_id,mode},true);
+    if(current===session) {vpnData.camera_routes=result;renderCameraRoute();text("vpn-error","Camera route saved. Allow a few seconds to reconnect, then test route and live video.");}
+  }catch(e){if(current===session)text("vpn-error",e.message);}
+  finally{if(current===session){vpnBusy=false;refreshVPN();}}
+});
 async function refreshVPN() {
   if (!token || vpnBusy) return;
   const current=session; vpnBusy=true; $("vpn-refresh").disabled=true;

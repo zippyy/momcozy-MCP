@@ -1,0 +1,8 @@
+# syntax=docker/dockerfile:1
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 iproute2 && \
+    rm -rf /var/lib/apt/lists/* && mkdir -p /app /control && chmod 0755 /app /control
+COPY --chmod=0644 route_agent.py /app/route_agent.py
+RUN chmod 0755 /app /control && chmod 0644 /app/route_agent.py && \
+    python3 -c 'import runpy; runpy.run_path("/app/route_agent.py")'
+ENTRYPOINT ["python3", "/app/route_agent.py"]

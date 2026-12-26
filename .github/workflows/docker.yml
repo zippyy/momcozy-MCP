@@ -29,7 +29,7 @@ jobs:
           # Exercise a restrictive source checkout, then check file traversal
           # under the same lack of DAC_OVERRIDE as the deployed containers.
           chmod 0600 vpn/vpn_agent.py
-          docker compose --profile tailscale --profile zerotier build tailscale zerotier
+          docker compose --profile tailscale --profile zerotier build tailscale zerotier camera-routing
           for image in momcozy-tailscale:local momcozy-zerotier:local; do
             docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
               --entrypoint python3 "$image" \
@@ -37,6 +37,29 @@ jobs:
           done
           docker run --rm --entrypoint tailscale momcozy-tailscale:local version
           docker run --rm --entrypoint /usr/sbin/zerotier-one momcozy-zerotier:local -v
+      - name: Verify isolated kernel routing policy
+        run: |
+          docker run --rm --cap-drop=ALL --cap-add=NET_ADMIN --security-opt=no-new-privileges \
+            --entrypoint python3 momcozy-routing:local -c '
+          import sys
+          sys.path.insert(0, "/app")
+          from route_agent import Manager, run
+          import json
+          ip = "192.168.0.148"
+          run("-4","route","add","192.168.0.0/24","dev","lo","table",52)
+          run("-4","rule","add","pref",5270,"lookup",52)
+          def iface():
+              return json.loads(run("-j","-4","route","get",ip))[0]["dev"]
+          assert iface() == "lo"
+          m = Manager()
+          try:
+              assert m.reconcile({ip:"lan"})[ip]["state"] == "applied"
+              assert iface() == "eth0"
+              assert m.reconcile({ip:"lan"})[ip]["state"] == "applied"
+          finally:
+              m.reconcile({})
+          assert iface() == "lo"
+          '
       - name: Build and run embedded Go and Python tests
         run: docker build --platform linux/${{ matrix.arch }} -t momcozy-mcp:ci .
       - name: Verify executable dependencies

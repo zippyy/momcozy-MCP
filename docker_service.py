@@ -179,6 +179,7 @@ class CameraRuntime:
         self.cfg = cfg
         self.base = f"http://127.0.0.1:{cfg.port}"
         self.stop = threading.Event()
+        self.restart = threading.Event()
         self.lock = threading.Lock()
         self.frame_lock = threading.Lock()
         self.detect_lock = threading.Lock()
@@ -195,6 +196,9 @@ class CameraRuntime:
         return [BRIDGE, "--ip", c.ip, "--credentials", str(c.credentials),
                 "--port", str(c.port), "--codec", c.codec]
 
+    def request_restart(self):
+        self.restart.set()
+
     def supervise(self):
         delay = 2
         while not self.stop.is_set():
@@ -205,7 +209,8 @@ class CameraRuntime:
                                              stderr=subprocess.DEVNULL)
                 LOG.info("Bridge launched for %s", self.cfg.id)
                 while not self.stop.wait(1) and self.proc.poll() is None:
-                    pass
+                    if self.restart.is_set():
+                        break
             except OSError:
                 LOG.error("Unable to launch bridge for %s", self.cfg.id)
             finally:
@@ -219,10 +224,19 @@ class CameraRuntime:
                             self.proc.wait()
                     self.proc = None
                     self.frame_cache.clear()
+            if self.restart.is_set():
+                self.restart.clear()
+                delay = 2
+                continue
             if not self.stop.is_set():
                 delay = 2 if time.monotonic() - started > 60 else min(delay * 2, 60)
                 LOG.warning("Bridge exited for %s; retry in %ds", self.cfg.id, delay)
-                self.stop.wait(delay)
+                # A route change wakes a bridge in reconnect backoff promptly.
+                until = time.monotonic() + delay
+                while not self.stop.wait(min(1, max(0, until-time.monotonic()))):
+                    if self.restart.is_set() or time.monotonic() >= until:
+                        self.restart.clear()
+                        break
 
     def start(self, detector):
         self.thread = threading.Thread(target=self.supervise, daemon=True)
@@ -392,7 +406,7 @@ class BearerApp:
         admin = self.vpn.admin(scope)
         if path == "/api/vpn" and method == "GET":
             return reply(await self.vpn.status(admin))
-        if path not in ("/api/vpn/action", "/api/vpn/access", "/api/vpn/route") or method != "POST":
+        if path not in ("/api/vpn/action", "/api/vpn/access", "/api/vpn/route", "/api/vpn/camera-route") or method != "POST":
             return reply({"error": "Unknown VPN action"}, 404)
         if path != "/api/vpn/route" and not admin:
             return reply({"error": "VPN admin token required"}, 403)
@@ -415,6 +429,11 @@ class BearerApp:
                 if set(raw) != {"camera_id"} or not isinstance(cid, str) or cid not in self.cameras:
                     raise ValueError("Select a configured camera")
                 return reply(await run_in_threadpool(route_check, self.cameras[cid].cfg.ip))
+            if path == "/api/vpn/camera-route":
+                if set(raw) != {"camera_id", "mode"}:
+                    raise ValueError("Invalid routing preference")
+                await self.vpn.camera_routes.save(raw["camera_id"], raw["mode"])
+                return reply(self.vpn.camera_routes.info())
             if path == "/api/vpn/access":
                 if set(raw) != {"addresses"}:
                     raise ValueError("Invalid request")
@@ -737,7 +756,7 @@ def main():
     except Exception:
         LOG.warning("Invalid private LLM configuration; BYOK disabled, local monitoring continues")
     try:
-        vpn = VPNPanel("/data", port, bind, os.getenv("MOMCOZY_VPN_IPS", ""))
+        vpn = VPNPanel("/data", port, bind, os.getenv("MOMCOZY_VPN_IPS", ""), cameras)
     except (OSError, ValueError):
         vpn = None
         LOG.warning("VPN panel unavailable; check data permissions and legacy VPN settings")

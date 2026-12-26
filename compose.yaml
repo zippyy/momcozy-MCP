@@ -23,6 +23,7 @@ services:
       - ./data:/data
       - tailscale-control:/run/momcozy-tailscale:ro
       - zerotier-control:/run/momcozy-zerotier:ro
+      - camera-routing-control:/run/momcozy-routing:ro
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
@@ -76,6 +77,23 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Only exact camera destination policies, no VPN identity or camera secrets.
+  camera-routing:
+    profiles: ["tailscale", "zerotier", "camera-routing"]
+    build:
+      context: ./vpn
+      dockerfile: Dockerfile.routing
+    image: momcozy-routing:local
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    volumes:
+      - camera-routing-control:/control
+    security_opt:
+      - no-new-privileges:true
+
   # No VPN keys, camera credentials or raw streams mounted in this relay.
   vpn-dashboard:
     profiles: ["vpn-dashboard"]
@@ -102,3 +120,4 @@ volumes:
   zerotier-state:
   tailscale-control:
   zerotier-control:
+  camera-routing-control:

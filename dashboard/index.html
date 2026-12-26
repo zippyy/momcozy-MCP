@@ -131,8 +131,13 @@
               <button id="vpn-save" type="button" class="primary" disabled>Save access settings</button>
               <p id="vpn-access-note" class="small muted"></p>
             </div>
-            <div class="vpn-subsection"><h3>Remote camera route test</h3>
+            <div class="vpn-subsection"><h3>Camera routing</h3>
               <div class="vpn-inline"><label>Camera<select id="vpn-camera"></select></label><button id="vpn-route" type="button" class="quiet">Test route</button></div>
+              <div class="vpn-inline">
+                <label>Preferred network<select id="vpn-camera-mode"><option value="auto">Auto (system routing)</option><option value="lan">Direct LAN</option><option value="tailscale">Tailscale</option><option value="zerotier">ZeroTier</option></select></label>
+                <button id="vpn-camera-save" type="button" class="primary" disabled>Save camera route</button>
+              </div>
+              <p id="vpn-camera-route-status" class="small muted" role="status"></p>
               <p id="vpn-route-result" class="small muted" role="status">Checks route selection and TCP 6668. Video/UDP requires a working live stream.</p>
             </div>
             <p id="vpn-error" class="error" role="status"></p>

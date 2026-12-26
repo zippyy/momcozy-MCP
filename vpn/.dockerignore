@@ -2,3 +2,5 @@
 !Dockerfile
 !Dockerfile.tailscale
 !vpn_agent.py
+!Dockerfile.routing
+!route_agent.py
