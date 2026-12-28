@@ -7,7 +7,7 @@ import types
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from starlette.testclient import TestClient
 import docker_service as d
@@ -125,6 +125,77 @@ class FreshnessTests(unittest.TestCase):
         c = d.Camera("test", "192.168.1.20", Path("/nonexistent"), "hevc", 0, 8765)
         with self.assertRaises(RuntimeError):
             d.CameraRuntime(c).snapshot()
+
+
+class BridgeWatchdogTests(unittest.TestCase):
+    def test_startup_wait_then_recover(self):
+        w = d.BridgeWatchdog(0)
+        self.assertIsNone(w.observe({"ready": False}, 89))
+        self.assertEqual(w.observe({"ready": False}, 90), "no fresh stream after startup")
+
+    def test_transient_outage_resets_timer(self):
+        w = d.BridgeWatchdog(0)
+        self.assertIsNone(w.observe({"ready": True, "keyframes": 3}, 10))
+        self.assertIsNone(w.observe({"ready": False}, 69))
+        self.assertIsNone(w.observe({"ready": True, "keyframes": 1}, 70))
+        self.assertIsNone(w.observe({"ready": False}, 129))
+        self.assertEqual(w.observe({"ready": False}, 130), "stream unavailable")
+
+    def test_ready_raw_packets_but_no_new_keyframes(self):
+        w = d.BridgeWatchdog(0)
+        self.assertIsNone(w.observe({"ready": True, "keyframes": 5}, 10))
+        self.assertIsNone(w.observe({"ready": True, "keyframes": 5}, 99))
+        self.assertEqual(w.observe({"ready": True, "keyframes": 5}, 100), "no new keyframes")
+
+    def test_healthy_progress_never_restarts(self):
+        w = d.BridgeWatchdog(0)
+        for at in range(5, 600, 5):
+            self.assertIsNone(w.observe({"ready": True, "keyframes": at}, at))
+
+    def test_cli_reconnect_uses_private_tokens_and_specific_camera(self):
+        admin_file = Mock()
+        admin_file.read_text.return_value = "b"*64
+        opener = MagicMock()
+        response = opener.open.return_value.__enter__.return_value
+        response.status = 202
+        response.read.return_value = b'{"camera_id":"nursery","reconnect_requested":true}'
+        with patch.object(sys, "argv", ["docker_service.py", "--reconnect-camera", "nursery"]), \
+             patch("docker_service.read_token", return_value=b"a"*43), \
+             patch("docker_service.private_file", return_value=admin_file), \
+             patch("docker_service.urllib.request.build_opener", return_value=opener), \
+             patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(d.main(), 0)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url.split(":")[0], "http")
+        self.assertTrue(request.full_url.endswith("/api/platform/cameras/nursery/reconnect"))
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("Authorization"), "Bearer " + "a"*43)
+        self.assertEqual(request.get_header("X-momcozy-vpn-admin"), "b"*64)
+        self.assertEqual(out.getvalue().strip(), "Reconnect requested for nursery")
+
+    def test_supervisor_terminates_and_kills_only_stalled_child(self):
+        c = d.Camera("nursery", "192.168.1.20", Path("/unused"), "hevc", 0, 8765)
+        runtime = d.CameraRuntime(c)
+        other = d.CameraRuntime(d.dataclasses.replace(c, id="remote-nursery", port=8766))
+        runtime.status = Mock(return_value={"ready": False})
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [d.subprocess.TimeoutExpired("bridge", 5), 0]
+        # Simulate elapsed monotonic time without waiting for real seconds.
+        clock = [0]
+        def advance(seconds):
+            clock[0] += seconds
+            return clock[0] >= 92
+        with patch("docker_service.time.monotonic", side_effect=lambda: clock[0]), \
+             patch.object(runtime.stop, "wait", side_effect=advance), \
+             patch.object(runtime.stop, "is_set", side_effect=lambda: clock[0] >= 92), \
+             patch("docker_service.subprocess.Popen", return_value=proc):
+            runtime.supervise()
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        self.assertEqual(runtime.watchdog_restarts, 1)
+        self.assertEqual(other.watchdog_restarts, 0)
+        self.assertFalse(other.restart.is_set())
 
 
 class SensitivityTests(unittest.TestCase):

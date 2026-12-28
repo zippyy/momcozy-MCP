@@ -255,6 +255,39 @@ class History:
         return [json.loads(row[0]) for row in rows]
 
 
+class BridgeWatchdog:
+    """Monotonic, per-process recovery policy independent of SDK reconnects."""
+    STARTUP_TIMEOUT = 90
+    OUTAGE_TIMEOUT = 60
+    KEYFRAME_TIMEOUT = 90
+    POLL_INTERVAL = 5
+
+    def __init__(self, started):
+        self.started = started
+        self.last_ready = None
+        self.last_keyframes = None
+        self.last_keyframe_progress = started
+
+    def observe(self, status, at):
+        if not status.get("ready"):
+            if self.last_ready is None:
+                if at - self.started >= self.STARTUP_TIMEOUT:
+                    return "no fresh stream after startup"
+            elif at - self.last_ready >= self.OUTAGE_TIMEOUT:
+                return "stream unavailable"
+            return None
+        self.last_ready = at
+        count = status.get("keyframes")
+        if count != self.last_keyframes:
+            self.last_keyframes = count
+            self.last_keyframe_progress = at
+        elif at - self.last_keyframe_progress >= self.KEYFRAME_TIMEOUT:
+            # Raw video fragments may continue even if no complete keyframe
+            # is reconstructed. New viewers cannot join such a stream.
+            return "no new keyframes"
+        return None
+
+
 class CameraRuntime:
     def __init__(self, cfg, database=None, activity=None, regions=None):
         self.activity = activity
@@ -274,6 +307,8 @@ class CameraRuntime:
         self.thread = None
         self.detector_thread = None
         self.person_confidence = None
+        self.watchdog_restarts = 0
+        self.last_watchdog_reason = None
 
     def command(self):
         c = self.cfg
@@ -292,8 +327,24 @@ class CameraRuntime:
                 self.proc = subprocess.Popen(self.command(), stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
                 LOG.info("Bridge launched for %s", self.cfg.id)
+                watchdog = BridgeWatchdog(started)
+                next_check = started + watchdog.POLL_INTERVAL
                 while not self.stop.wait(1) and self.proc.poll() is None:
                     if self.restart.is_set():
+                        break
+                    if time.monotonic() < next_check:
+                        continue
+                    status = self.status()
+                    checked = time.monotonic()
+                    next_check = checked + watchdog.POLL_INTERVAL
+                    if self.stop.is_set() or self.restart.is_set():
+                        break
+                    reason = watchdog.observe(status, checked)
+                    if reason:
+                        with self.lock:
+                            self.watchdog_restarts += 1
+                            self.last_watchdog_reason = reason
+                        LOG.warning("Bridge watchdog restarting %s: %s", self.cfg.id, reason)
                         break
             except OSError:
                 LOG.error("Unable to launch bridge for %s", self.cfg.id)
@@ -340,14 +391,20 @@ class CameraRuntime:
             delay = max(1, self.cfg.interval - (time.monotonic() - started))
 
     def status(self):
-        st = {"camera_id": self.cfg.id, "label": self.cfg.label or self.cfg.id, "connected": False, "ready": False, "audio_ready": False, "state": "unavailable"}
+        with self.lock:
+            st = {"camera_id": self.cfg.id, "label": self.cfg.label or self.cfg.id,
+                  "connected": False, "ready": False, "audio_ready": False, "state": "unavailable",
+                  "watchdog_restarts": self.watchdog_restarts,
+                  "last_watchdog_reason": self.last_watchdog_reason}
         try:
-            if self.proc is None or self.proc.poll() is not None:
+            proc = self.proc
+            if proc is None or proc.poll() is not None:
                 return st
             with request_local(self.base + "/status") as resp:
                 raw = json.loads(resp.read(65536))
             for k in ("codec", "connected", "state", "width", "height", "fps",
-                      "video_units", "keyframes", "last_video", "audio_sample_rate", "audio_channels", "audio_units", "last_audio"):
+                      "video_units", "raw_video_bytes", "decoded_nal_units", "keyframes", "last_video",
+                      "audio_sample_rate", "audio_channels", "audio_units", "last_audio"):
                 if k in raw:
                     st[k] = raw[k]
             st["ready"] = fresh(raw)
@@ -662,7 +719,7 @@ class BearerApp:
             if m and method == "PUT" and self.inventory:
                 raw = await self.read_body(receive,4096)
                 return reply(await run_in_threadpool(self.inventory.save,m[1],raw))
-            m = re.fullmatch(r"/api/platform/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(live-stream|live-stream-audio|telemetry|temperature-history|control|recordings)(?:/([0-9a-f]{24})(?:/(video))?)?",path)
+            m = re.fullmatch(r"/api/platform/cameras/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})/(live-stream|live-stream-audio|telemetry|temperature-history|control|recordings|reconnect)(?:/([0-9a-f]{24})(?:/(video))?)?",path)
             if not m or m[1] not in self.cameras:
                 return reply({"error":"Unknown camera or endpoint"},404)
             cid, action, rid, play = m.groups()
@@ -672,6 +729,13 @@ class BearerApp:
             if action in ("live-stream","live-stream-audio") and method == "GET":
                 status = await run_in_threadpool(cam.status)
                 return self.live_streams.response(cam,status,action.endswith("-audio"),DASHBOARD_HEADERS)
+            if action == "reconnect" and method == "POST":
+                raw = await self.read_body(receive, 128)
+                if raw:
+                    raise ValueError("Unexpected reconnect options")
+                cam.request_restart()
+                LOG.info("Manual bridge reconnect requested for %s", cid)
+                return reply({"camera_id": cid, "reconnect_requested": True}, 202)
             if action == "telemetry" and method == "GET":
                 return reply(self.telemetry.info(cid) if self.telemetry else {"configured":False,"temperature":None,"ptz":[],"night_vision":[],"error":"Telemetry unavailable"})
             if action == "temperature-history" and method == "GET":
@@ -971,14 +1035,36 @@ def make_app(cameras, detector, token, port, allowed_hosts, activity=None, regio
 
 def main():
     args = argparse.ArgumentParser()
-    args.add_argument("--healthcheck", action="store_true")
-    args.add_argument("--check-routes", action="store_true", help="Probe each configured camera TCP signalling path; no camera login")
+    modes = args.add_mutually_exclusive_group()
+    modes.add_argument("--healthcheck", action="store_true")
+    modes.add_argument("--check-routes", action="store_true", help="Probe each configured camera TCP signalling path; no camera login")
+    modes.add_argument("--reconnect-camera", metavar="CAMERA_ID",
+                       help="Request an authenticated restart of one camera bridge")
     args = args.parse_args()
     port = int(os.getenv("MOMCOZY_PORT", "8080"))
     if not 1024 <= port <= 65535 or 8765 <= port <= 8772:
         raise SystemExit("Choose an MCP port outside 8765–8772, at least 1024")
     try:
         token = read_token()
+        if args.reconnect_camera:
+            if not ID.fullmatch(args.reconnect_camera):
+                raise SystemExit("Invalid camera ID")
+            try:
+                admin = private_file(DATA, "vpn-admin-token").read_text().strip()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/platform/cameras/{args.reconnect_camera}/reconnect",
+                    data=b"{}", method="POST", headers={
+                        "Authorization": "Bearer " + token.decode(),
+                        "X-Momcozy-VPN-Admin": admin,
+                        "Content-Type": "application/json"})
+                with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=5) as resp:
+                    result = json.loads(resp.read(1024))
+                    if resp.status != 202 or result != {"camera_id": args.reconnect_camera, "reconnect_requested": True}:
+                        raise RuntimeError()
+                print(f"Reconnect requested for {args.reconnect_camera}")
+                return 0
+            except (OSError, ValueError, RuntimeError):
+                raise SystemExit("Reconnect request failed; check camera ID, service and private admin token") from None
         if args.healthcheck:
             req = urllib.request.Request(f"http://127.0.0.1:{port}/healthz",
                                          headers={"Authorization": "Bearer " + token.decode()})

@@ -110,6 +110,24 @@ class PanelTests(unittest.TestCase):
             self.assertEqual(json.loads((self.root/"camera-routes.json").read_text()),{})
             self.assertEqual(self.cam.request_restart.call_count,2)
 
+    def test_reconnect_requires_admin_and_targets_only_selected_camera(self):
+        remote = Mock()
+        remote.cfg = SimpleNamespace(ip=REMOTE)
+        self.cameras["remote-nursery"] = remote
+        path = "/api/platform/cameras/nursery/reconnect"
+        with TestClient(self.app, base_url="http://127.0.0.1:8080") as c:
+            self.assertEqual(c.post(path, json={}).status_code, 401)
+            self.assertEqual(c.post(path, headers=self.headers, json={}).status_code, 403)
+            self.assertEqual(c.post(path, headers=self.admin, json={"unknown":True}).status_code, 400)
+            self.cam.request_restart.assert_not_called()
+            res = c.post(path, headers=self.admin, json={})
+            self.assertEqual(res.status_code, 202, res.text)
+            self.assertEqual(res.json(), {"camera_id":"nursery", "reconnect_requested":True})
+            self.assertEqual(c.post("/api/platform/cameras/not-configured/reconnect",
+                                    headers=self.admin, json={}).status_code, 404)
+        self.cam.request_restart.assert_called_once()
+        remote.request_restart.assert_not_called()
+
     @patch("vpn_panel.route_request",side_effect=RuntimeError("unavailable"))
     def test_manager_unavailable_does_not_save(self,request):
         with TestClient(self.app,base_url="http://127.0.0.1:8080") as c:

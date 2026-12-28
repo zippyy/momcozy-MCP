@@ -99,6 +99,30 @@ docker compose exec -T momcozy ffmpeg -nostdin -hide_banner -loglevel error \
 
 A clean exit and no decoder errors is a positive smoke test. Test with the Android emulator shut down and the normal phone app closed. Validate both daylight and night modes, both quality settings used by your camera, both cameras, and reconnects after a camera or network restart. The Docker health check is API liveness, not a guarantee of camera availability; query individual MCP camera status for readiness.
 
+### Recover an individual camera
+
+The supervisor checks each camera every five seconds. It gives initial connection
+90 seconds, restarts an established bridge after 60 seconds without a fresh
+stream, or after 90 seconds without keyframe progress even when raw packets still
+arrive. Only that camera's child process is restarted; other cameras, VPN
+clients, and host routes remain running. The authenticated camera status includes
+`watchdog_restarts` and `last_watchdog_reason` (since the service started).
+API health alone does not prove that a camera is streaming.
+
+If a particular camera is stuck, request an isolated reconnect from the host:
+
+```sh
+docker compose exec -T momcozy python /app/docker_service.py --reconnect-camera nursery
+docker compose exec -T momcozy python /app/docker_service.py --check-routes
+docker compose logs --tail=50 momcozy
+```
+
+The first command uses the private local API/admin tokens without printing them;
+a successful response acknowledges the restart request, not camera recovery.
+The route check verifies TCP signalling and the route-selected UDP source, not
+actual video packets. If a route, camera power or Wi-Fi is unavailable, restarting
+the bridge cannot fix that underlying fault.
+
 ## MCP
 
 Default URL: `http://127.0.0.1:8080/mcp`. Transport: Streamable HTTP, with `Authorization: Bearer <token>` using the private contents of `config/api-token`. No token in URLs or Git.
