@@ -9,14 +9,14 @@ on:
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
-  # For a stalled hosted-runner allocation, cancel the old run and start a
-  # fresh workflow run instead of re-running the same attempt.
+  # Manual dispatch creates a fresh run if the hosted runner cannot be acquired.
   workflow_dispatch:
 
 permissions:
   contents: read
 jobs:
   build:
+    # Keep the Xcode 27 image: native Duo layouts require the iOS 27.1+ SDK.
     runs-on: xcode-27
     timeout-minutes: 45
     defaults:
