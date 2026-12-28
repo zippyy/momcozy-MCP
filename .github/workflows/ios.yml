@@ -9,6 +9,8 @@ on:
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
+  # For a stalled hosted-runner allocation, cancel the old run and start a
+  # fresh workflow run instead of re-running the same attempt.
   workflow_dispatch:
 
 permissions:
