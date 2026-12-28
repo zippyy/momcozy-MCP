@@ -50,3 +50,13 @@ lan/go.mod.pre-bm04-repair
 # Public generated app icons, not camera footage.
 !dashboard/app-icon.png
 !dashboard/app-icon-large.png
+
+# Native iOS generated project, builds and signing material.
+!ios/MomcozyMonitor/Assets.xcassets/AppIcon.appiconset/Icon.png
+ios/*.xcodeproj/
+ios/DeviceBuild/
+ios/SimulatorBuild/
+ios/Payload/
+*.ipa
+*.p12
+*.mobileprovision

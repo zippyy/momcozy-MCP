@@ -130,8 +130,8 @@ enable an exit node.
 This is a supplemental monitoring tool, not a medical or infant safety monitor.
 Person/cry classifications can miss events, especially in low light or when
 the infant is small/occluded. No inference establishes breathing, sleep safety
-or absence. Retain the original baby monitor and supervision. Native iOS app,
-vendor two-way audio, mechanical zoom, account-only zero-touch enrollment,
+or absence. Retain the original baby monitor and supervision. See [native iOS companion](../ios/README.md) for supported mobile features.
+Vendor two-way audio, mechanical zoom, account-only zero-touch enrollment,
 RTSP/ONVIF service, Talli synchronization and automatic cross-overlay failover
 remain follow-up work. No BM04 hardware or full Docker build was available to
 the development environment for this release; test on one camera first.

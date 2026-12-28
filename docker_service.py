@@ -31,6 +31,7 @@ from person_detection import Detector, FrameCache, RecentTracks, Regions, DEFAUL
 from vpn_access import vpn_hosts, route_check
 from vpn_panel import VPNPanel
 from camera_streams import LiveStreams
+from camera_mobile import MobileStreams
 from camera_recordings import Recordings
 from camera_telemetry import Telemetry, CloudError
 from camera_inventory import Inventory
@@ -456,6 +457,7 @@ class BearerApp:
         self.timelapses = timelapses
         self.recordings, self.telemetry, self.inventory = recordings, telemetry, inventory
         self.live_streams = LiveStreams()
+        self.mobile_streams = MobileStreams(self.live_streams)
         self.inner = inner
         self.token = token
         self.cameras = cameras
@@ -700,6 +702,26 @@ class BearerApp:
         except (RuntimeError,OSError,sqlite3.Error):
             return reply({"error":"Service temporarily unavailable; check stream, limits and local storage"},503)
 
+    async def mobile_api(self, path, method, receive):
+        def reply(data, code=200):
+            return JSONResponse(data, status_code=code, headers=DASHBOARD_HEADERS)
+        m = re.fullmatch(r"/api/mobile/live/([a-zA-Z0-9][a-zA-Z0-9_-]{0,39})", path)
+        if m and method == "POST" and m[1] in self.cameras:
+            try:
+                raw = await self.read_body(receive, 256)
+                if set(raw) != {"audio"} or type(raw["audio"]) is not bool:
+                    raise ValueError()
+                return reply(await run_in_threadpool(self.mobile_streams.create, self.cameras[m[1]], raw["audio"]), 201)
+            except (ValueError, TypeError):
+                return reply({"error":"Camera or requested audio is not ready"}, 503)
+            except (RuntimeError, OSError):
+                return reply({"error":"Live player unavailable; close other full-quality players"}, 503)
+        m = re.fullmatch(r"/api/mobile/live/([0-9a-f]{64})", path)
+        if m and method == "DELETE":
+            await run_in_threadpool(self.mobile_streams.cancel, m[1])
+            return reply({"closed":True})
+        return reply({"error":"Unknown mobile endpoint"},404)
+
     async def dashboard_api(self, path, method, receive):
         if path == "/api/cameras" and method == "GET":
             statuses = await run_in_threadpool(lambda: [c.status() for c in list(self.cameras.values())])
@@ -794,11 +816,13 @@ class BearerApp:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
+            self.mobile_streams.start()
             if self.vpn:
                 self.vpn.start()
             try:
                 return await self.inner(scope, receive, send)
             finally:
+                await run_in_threadpool(self.mobile_streams.close)
                 if self.vpn:
                     await self.vpn.stop()
         if scope["type"] != "http":
@@ -815,11 +839,19 @@ class BearerApp:
             filename, media_type = DASHBOARD_FILES[path]
             return await FileResponse(DASHBOARD / filename, media_type=media_type,
                                       headers=DASHBOARD_HEADERS)(scope, receive, send)
+        # A playback ticket authorizes only its generated manifest/segments.
+        # It cannot authorize the dashboard, camera controls or other APIs.
+        hls = re.fullmatch(r"/api/mobile/hls/([0-9a-f]{64})/([^/]+)", path)
+        if hls and method == "GET":
+            result = await run_in_threadpool(self.mobile_streams.media, hls[1], hls[2], DASHBOARD_HEADERS)
+            return await result(scope, receive, send)
         if not self.authorized(scope):
             return await JSONResponse({"error": "Unauthorized"}, status_code=401,
                                       headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})(scope, receive, send)
         if path.startswith("/api/"):
-            response = (await self.vpn_api(scope, path, method, receive)
+            response = (await self.mobile_api(path, method, receive)
+                        if path.startswith("/api/mobile/")
+                        else await self.vpn_api(scope, path, method, receive)
                         if path == "/api/vpn" or path.startswith("/api/vpn/")
                         else await self.management_api(scope, path, method, receive)
                         if path == "/api/management" or path.startswith("/api/enrollment/") or "/timelapses" in path

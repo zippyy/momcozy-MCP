@@ -38,7 +38,7 @@ RUN pip install -r requirements-events.txt && \
       pip install -r requirements-cry.txt && python camera_events.py; \
     fi && \
     if [ "$INSTALL_AI" = "1" ]; then YOLO_CONFIG_DIR=/tmp/yolo-build python -c "import torch, cv2, ultralytics"; fi
-COPY --chmod=0644 camera_streams.py camera_recordings.py camera_telemetry.py camera_inventory.py test_camera_platform.py camera_media.py test_camera_media.py docker_service.py person_detection.py test_docker_service.py test_camera_events.py test_person_detection.py benchmark_person.py llm_inference.py llm_catalog.py test_llm_inference.py test_llm_catalog.py vpn_access.py test_vpn_access.py vpn_panel.py test_vpn_panel.py test_camera_routes.py ./
+COPY --chmod=0644 camera_mobile.py test_camera_mobile.py camera_streams.py camera_recordings.py camera_telemetry.py camera_inventory.py test_camera_platform.py camera_media.py test_camera_media.py docker_service.py person_detection.py test_docker_service.py test_camera_events.py test_person_detection.py benchmark_person.py llm_inference.py llm_catalog.py test_llm_inference.py test_llm_catalog.py vpn_access.py test_vpn_access.py vpn_panel.py test_vpn_panel.py test_camera_routes.py ./
 RUN mkdir -p /app/vpn && chmod 0755 /app/vpn
 COPY --chmod=0644 vpn/vpn_agent.py vpn/route_agent.py /app/vpn/
 RUN mkdir -p /app/dashboard && chmod 0755 /app/dashboard
@@ -46,7 +46,7 @@ COPY --chmod=0644 dashboard/index.html dashboard/dashboard.css dashboard/dashboa
 RUN mkdir -p /config /data && chmod 755 /app /data
 USER 1000:1000
 RUN test -r /app/docker_service.py && test -x /usr/local/bin/bm04-lan && \
-    python -m unittest -v test_docker_service test_camera_events test_person_detection test_llm_inference test_llm_catalog test_vpn_access test_vpn_panel test_camera_routes test_camera_media test_camera_platform && \
+    python -m unittest -v test_docker_service test_camera_events test_person_detection test_llm_inference test_llm_catalog test_vpn_access test_vpn_panel test_camera_routes test_camera_media test_camera_platform test_camera_mobile && \
     if [ "$INSTALL_AI" = "1" ]; then test -r /opt/models/yolo11n.onnx && test -r /opt/models/yolo26s.onnx && test -r /opt/models/yolo26m.onnx; fi && \
     if [ "$INSTALL_CRY" = "1" ]; then test -r /opt/models/yamnet.tflite; fi
 EXPOSE 8080

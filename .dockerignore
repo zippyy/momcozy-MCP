@@ -56,3 +56,6 @@
 !dashboard/manifest.webmanifest
 !dashboard/app-icon.png
 !dashboard/app-icon-large.png
+
+!camera_mobile.py
+!test_camera_mobile.py

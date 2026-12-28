@@ -186,3 +186,7 @@ Never commit the patched dependency copy, credentials, local database, footage o
 ## Extended monitoring
 
 See [the monitoring guide](docs/monitoring.md) for full-quality video/audio, recording policies, scheduled timelapses, camera settings, optional Tuya temperature/PTZ, Home Assistant telemetry and new MCP tools.
+
+### Native iOS companion
+
+Build and installation: [Nursery Monitor for iOS](ios/README.md). Includes a native SwiftUI camera grid, AVPlayer HLS, activity, recordings, optional telemetry and controls, and VPN-aware connection.
