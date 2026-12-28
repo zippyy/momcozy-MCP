@@ -1,13 +1,19 @@
 # Nursery Monitor for iOS
 
-A native SwiftUI companion for the Momcozy MCP server. Requires iOS/iPadOS 26.0 or later, built with Xcode 26 or newer.
-The native SwiftUI tab bar uses the system appearance (including Liquid Glass),
-with adaptable sidebar navigation on iPad. Camera detail switches between a
-vertical layout and side-by-side video and telemetry/controls at 680 points of
-available width; larger accessibility text keeps the vertical layout. Resizing
-does not replace the live player view. No WebView or vendor app/emulator is
-needed at runtime. Actual Duo hardware behavior (including folding/unfolding)
-requires device testing; this does not claim a dedicated external-display API.
+A native SwiftUI companion for the Momcozy MCP server. Requires iOS/iPadOS
+26.0 or later; build with Xcode and the iOS SDK **27.1 or newer**. The newer
+SDK enables the native full inner display on iPhone Duo instead of the older
+SDK's centered compatibility window. See [Apple's Duo preparation guide](https://developer.apple.com/iphone-duo/prepare/).
+
+The system tab bar adapts to the available display with the native appearance
+(including Liquid Glass). Camera previews use the actual available content
+width: a single column on narrow screens and two or three on wider screens,
+with no empty columns for a smaller camera inventory. At 640 points, camera
+detail uses side-by-side video and controls when there is enough room; large
+accessibility text retains the stacked layout. The live player view keeps its
+identity through layout changes. No WebView or vendor app/emulator is needed
+at runtime. Physical unfolding, refolding and display behavior still require
+device testing; no separate external-display API is used.
 
 ## Server update
 
@@ -39,7 +45,7 @@ from the artifact ZIP, sign it using your own authorized signing method, and
 install it. An unsigned IPA is not directly installable. No Apple signing
 certificate or provisioning profile is stored in the repo.
 
-On a Mac with Xcode 26 or newer:
+On a Mac with Xcode 27.1 or newer:
 ```sh
 brew install xcodegen
 cd ios
@@ -47,7 +53,7 @@ xcodegen generate
 open MomcozyMonitor.xcodeproj
 ```
 Select your own signing team and a unique bundle identifier if necessary.
-Build/run on your iPhone, or use the scheme's tests in an iOS 26+ simulator. CI checks both iPhone and iPad simulator targets and verifies the IPA minimum OS is 26.0.
+Build/run on your iPhone, or use the scheme's tests in a compatible simulator. CI uses the Xcode 27 runner, runs the unit tests on iPhone, iPad and iPhone Duo simulators, and checks the packaged SDK is at least 27.1 while the deployment target is still 26.0.
 
 ## Features and boundaries
 

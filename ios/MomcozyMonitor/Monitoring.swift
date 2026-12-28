@@ -5,8 +5,14 @@ import Charts
 
 // Use real available content width, not a device name, orientation or model ID.
 enum MonitorLayout {
+    static func cameraColumnCount(width: CGFloat, accessibility: Bool, cameraCount: Int) -> Int {
+        guard !accessibility else { return 1 }
+        // Allow two 244-point tiles after horizontal padding and spacing.
+        let columns = width >= 820 ? 3 : width >= 536 ? 2 : 1
+        return max(1, min(columns, cameraCount))
+    }
     static func usesTwoColumns(width: CGFloat, accessibility: Bool) -> Bool {
-        width >= 680 && !accessibility
+        width >= 640 && !accessibility
     }
 }
 
@@ -52,16 +58,9 @@ struct CameraDetail: View {
                             } else {
                                 PreviewTile(camera: camera, enabled: scene == .active)
                             }
-                            HStack {
-                                Button {
-                                    playing.toggle()
-                                } label: {
-                                    Label(playing ? "Stop live" : "Full-quality live", systemImage: playing ? "stop.fill" : "play.fill")
-                                        .frame(maxWidth: .infinity)
-                                }.buttonStyle(.borderedProminent).disabled(!camera.ready && !playing)
-                                Toggle(isOn: $selectedAudio) {
-                                    Label("Audio", systemImage: selectedAudio ? "speaker.wave.2.fill" : "speaker.slash")
-                                }.toggleStyle(.button).disabled(camera.audioReady != true || playing)
+                            ViewThatFits(in: .horizontal) {
+                                HStack { playbackButton(camera); audioButton(camera) }
+                                VStack(alignment: .leading, spacing: 10) { playbackButton(camera); audioButton(camera) }
                             }
                             if playing {
                                 Text("Native player • Standard HLS buffering adds several seconds of delay.").font(.caption).foregroundStyle(.secondary)
@@ -167,6 +166,22 @@ struct CameraDetail: View {
                 }
             }
         }
+    }
+
+    private func playbackButton(_ camera: Camera) -> some View {
+        Button {
+            playing.toggle()
+        } label: {
+            Label(playing ? "Stop live" : "Full-quality live", systemImage: playing ? "stop.fill" : "play.fill")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+        }.buttonStyle(.borderedProminent).disabled(!camera.ready && !playing)
+    }
+
+    private func audioButton(_ camera: Camera) -> some View {
+        Toggle(isOn: $selectedAudio) {
+            Label("Audio", systemImage: selectedAudio ? "speaker.wave.2.fill" : "speaker.slash")
+        }.toggleStyle(.button).disabled(camera.audioReady != true || playing)
     }
 
     @ViewBuilder func direction(_ dir: String, supported: [String]) -> some View {

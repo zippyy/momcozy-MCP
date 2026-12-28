@@ -5,10 +5,20 @@ final class ConnectionTests: XCTestCase {
     let key = String(repeating: "a", count: 32)
     func testAdaptiveCameraLayout() {
         XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 390, accessibility: false))
-        XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 679, accessibility: false))
-        XCTAssertTrue(MonitorLayout.usesTwoColumns(width: 680, accessibility: false))
+        XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 639, accessibility: false))
+        XCTAssertTrue(MonitorLayout.usesTwoColumns(width: 640, accessibility: false))
         XCTAssertTrue(MonitorLayout.usesTwoColumns(width: 1024, accessibility: false))
         XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 1024, accessibility: true))
+    }
+    func testAdaptiveCameraGrid() {
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 390, accessibility: false, cameraCount: 2), 1)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 535, accessibility: false, cameraCount: 2), 1)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 536, accessibility: false, cameraCount: 2), 2)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 650, accessibility: false, cameraCount: 2), 2)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 1000, accessibility: false, cameraCount: 2), 2)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 1000, accessibility: false, cameraCount: 6), 3)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 1000, accessibility: true, cameraCount: 2), 1)
+        XCTAssertEqual(MonitorLayout.cameraColumnCount(width: 1000, accessibility: false, cameraCount: 0), 1)
     }
     func testPrivateHTTP() throws {
         let c = try Connection.validated("http://100.111.137.66:8080/", token: key, admin: "", allowHTTP: true)

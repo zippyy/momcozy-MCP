@@ -185,35 +185,57 @@ struct StatusBadge: View {
 struct CamerasView: View {
     @EnvironmentObject var model: MonitorModel
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let error = model.error { ContentUnavailableView("Connection unavailable", systemImage: "wifi.slash", description: Text(error)) }
-                else if model.cameras.isEmpty { ContentUnavailableView("No cameras available", systemImage: "video.slash", description: Text("Connect or enroll a camera on your server.")) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 265), spacing: 16)], spacing: 16) {
-                    ForEach(model.cameras) { camera in
-                        NavigationLink(value: camera.id) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                PreviewTile(camera: camera, enabled: scene == .active)
-                                HStack {
-                                    Text(camera.name).font(.headline).foregroundStyle(.primary)
-                                    Spacer()
-                                    StatusBadge(ready: camera.ready, connected: camera.connected)
-                                }
-                                if let w = camera.width, let h = camera.height, camera.ready {
-                                    Text("\(w) × \(h)").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }.padding(12)
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-                        }.buttonStyle(.plain)
+        GeometryReader { geometry in
+            let count = MonitorLayout.cameraColumnCount(
+                width: geometry.size.width,
+                accessibility: dynamicTypeSize.isAccessibilitySize,
+                cameraCount: model.cameras.count
+            )
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let error = model.error {
+                        ContentUnavailableView("Connection unavailable", systemImage: "wifi.slash", description: Text(error))
+                    } else if model.cameras.isEmpty {
+                        ContentUnavailableView("No cameras available", systemImage: "video.slash", description: Text("Connect or enroll a camera on your server."))
                     }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 16, alignment: .top), count: count), spacing: 16) {
+                        ForEach(model.cameras) { camera in
+                            NavigationLink(value: camera.id) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    PreviewTile(camera: camera, enabled: scene == .active)
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack {
+                                            Text(camera.name).font(.headline).foregroundStyle(.primary).fixedSize(horizontal: true, vertical: false)
+                                            Spacer(minLength: 8)
+                                            StatusBadge(ready: camera.ready, connected: camera.connected)
+                                        }
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(camera.name).font(.headline).foregroundStyle(.primary)
+                                            StatusBadge(ready: camera.ready, connected: camera.connected)
+                                        }
+                                    }
+                                    if let w = camera.width, let h = camera.height, camera.ready {
+                                        Text("\(w) × \(h)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    Text("Live previews show recent frames, not a safety assessment.").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Live previews show recent frames, not a safety assessment.").font(.caption).foregroundStyle(.secondary)
-            }.padding()
+                .padding()
+                .frame(maxWidth: 1200)
+                .frame(maxWidth: .infinity)
+            }
+            .refreshable { await model.refresh() }
         }
         .navigationTitle("Cameras")
         .navigationDestination(for: String.self) { id in CameraDetail(id: id) }
-        .refreshable { await model.refresh() }
     }
 }
 
