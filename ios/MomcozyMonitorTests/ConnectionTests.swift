@@ -3,6 +3,13 @@ import XCTest
 
 final class ConnectionTests: XCTestCase {
     let key = String(repeating: "a", count: 32)
+    func testAdaptiveCameraLayout() {
+        XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 390, accessibility: false))
+        XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 679, accessibility: false))
+        XCTAssertTrue(MonitorLayout.usesTwoColumns(width: 680, accessibility: false))
+        XCTAssertTrue(MonitorLayout.usesTwoColumns(width: 1024, accessibility: false))
+        XCTAssertFalse(MonitorLayout.usesTwoColumns(width: 1024, accessibility: true))
+    }
     func testPrivateHTTP() throws {
         let c = try Connection.validated("http://100.111.137.66:8080/", token: key, admin: "", allowHTTP: true)
         XCTAssertEqual(c.address, "http://100.111.137.66:8080")

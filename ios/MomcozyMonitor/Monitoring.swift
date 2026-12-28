@@ -3,6 +3,13 @@ import AVKit
 import AVFoundation
 import Charts
 
+// Use real available content width, not a device name, orientation or model ID.
+enum MonitorLayout {
+    static func usesTwoColumns(width: CGFloat, accessibility: Bool) -> Bool {
+        width >= 680 && !accessibility
+    }
+}
+
 struct CameraDetail: View {
     @EnvironmentObject var model: MonitorModel
     let id: String
@@ -16,106 +23,125 @@ struct CameraDetail: View {
     @State private var routeMode = "auto"
     @State private var confirmRoute = false
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var camera: Camera? { model.cameras.first { $0.id == id } }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+        GeometryReader { geometry in
+            let wide = MonitorLayout.usesTwoColumns(width: geometry.size.width, accessibility: dynamicTypeSize.isAccessibilitySize)
+            // AnyLayout preserves child identity (including the active player)
+            // when the available width changes.
+            let layout = wide
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+            ScrollView {
                 if let camera {
-                    HStack {
-                        StatusBadge(ready: camera.ready, connected: camera.connected)
-                        Spacer()
-                        if camera.audioReady == true {
-                            Label("Audio available", systemImage: "waveform").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if playing {
-                        NativeLive(id: id, audio: selectedAudio)
-                            .aspectRatio(16.0/9.0, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                    } else {
-                        PreviewTile(camera: camera, enabled: scene == .active)
-                    }
-                    HStack {
-                        Button {
-                            playing.toggle()
-                        } label: {
-                            Label(playing ? "Stop live" : "Full-quality live", systemImage: playing ? "stop.fill" : "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }.buttonStyle(.borderedProminent).disabled(!camera.ready && !playing)
-                        Toggle(isOn: $selectedAudio) {
-                            Label("Audio", systemImage: selectedAudio ? "speaker.wave.2.fill" : "speaker.slash")
-                        }.toggleStyle(.button).disabled(camera.audioReady != true || playing)
-                    }
-                    if playing {
-                        Text("Native player • Standard HLS buffering adds several seconds of delay.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    GroupBox("Detection status") {
-                        if activity.isEmpty { Text("No current activity data").foregroundStyle(.secondary) }
-                        else {
-                            ForEach(activity) { event in
-                                ActivityRow(event: event, showTime: false)
+                    layout {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack {
+                                StatusBadge(ready: camera.ready, connected: camera.connected)
+                                Spacer()
+                                if camera.audioReady == true {
+                                    Label("Audio available", systemImage: "waveform").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            if playing {
+                                NativeLive(id: id, audio: selectedAudio)
+                                    .aspectRatio(16.0/9.0, contentMode: .fit)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                            } else {
+                                PreviewTile(camera: camera, enabled: scene == .active)
+                            }
+                            HStack {
+                                Button {
+                                    playing.toggle()
+                                } label: {
+                                    Label(playing ? "Stop live" : "Full-quality live", systemImage: playing ? "stop.fill" : "play.fill")
+                                        .frame(maxWidth: .infinity)
+                                }.buttonStyle(.borderedProminent).disabled(!camera.ready && !playing)
+                                Toggle(isOn: $selectedAudio) {
+                                    Label("Audio", systemImage: selectedAudio ? "speaker.wave.2.fill" : "speaker.slash")
+                                }.toggleStyle(.button).disabled(camera.audioReady != true || playing)
+                            }
+                            if playing {
+                                Text("Native player • Standard HLS buffering adds several seconds of delay.").font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                    }
-                    NavigationLink { AnalysisView(id: id) } label: { Label("AI analysis", systemImage: "sparkles") }
-                        .buttonStyle(.bordered)
-                    GroupBox("Room temperature") {
-                        if let reading = telemetry?.temperature {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("\(reading.fahrenheit, specifier: "%.1f")°F")
-                                    .font(.system(size: 42, weight: .semibold, design: .rounded))
-                                Text("\(reading.celsius, specifier: "%.1f")°C · Retrieved \(displayDate(reading.retrievedAt))")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                                NavigationLink("Temperature history") { TemperatureHistory(id: id) }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            Text(telemetry?.error ?? "Temperature unavailable").font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let telemetry, model.connection?.isAdmin == true,
-                       !(telemetry.ptz ?? []).isEmpty || !(telemetry.nightVision ?? []).isEmpty {
-                        GroupBox("Camera controls") {
-                            if let dirs = telemetry.ptz, !dirs.isEmpty {
-                                VStack(spacing: 8) {
-                                    direction("up", supported: dirs)
-                                    HStack { direction("left", supported: dirs); Image(systemName: "video").frame(width: 48); direction("right", supported: dirs) }
-                                    direction("down", supported: dirs)
-                                }.frame(maxWidth: .infinity)
-                                Text("Short movement pulses. Cloud acknowledgement does not confirm physical movement.").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let modes = telemetry.nightVision, !modes.isEmpty {
-                                Menu("Night vision") {
-                                    ForEach(modes, id: \.self) { mode in
-                                        Button(mode.capitalized) { control("night_vision", mode) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 16) {
+                            GroupBox("Detection status") {
+                                if activity.isEmpty { Text("No current activity data").foregroundStyle(.secondary) }
+                                else {
+                                    ForEach(activity) { event in
+                                        ActivityRow(event: event, showTime: false)
                                     }
-                                }.disabled(commandBusy)
+                                }
                             }
+                            NavigationLink { AnalysisView(id: id) } label: { Label("AI analysis", systemImage: "sparkles") }
+                                .buttonStyle(.bordered)
+                            GroupBox("Room temperature") {
+                                if let reading = telemetry?.temperature {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text("\(reading.fahrenheit, specifier: "%.1f")°F")
+                                            .font(.system(size: 42, weight: .semibold, design: .rounded))
+                                        Text("\(reading.celsius, specifier: "%.1f")°C · Retrieved \(displayDate(reading.retrievedAt))")
+                                            .font(.footnote).foregroundStyle(.secondary)
+                                        NavigationLink("Temperature history") { TemperatureHistory(id: id) }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    Text(telemetry?.error ?? "Temperature unavailable").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            if let telemetry, model.connection?.isAdmin == true,
+                               !(telemetry.ptz ?? []).isEmpty || !(telemetry.nightVision ?? []).isEmpty {
+                                GroupBox("Camera controls") {
+                                    if let dirs = telemetry.ptz, !dirs.isEmpty {
+                                        VStack(spacing: 8) {
+                                            direction("up", supported: dirs)
+                                            HStack { direction("left", supported: dirs); Image(systemName: "video").frame(width: 48); direction("right", supported: dirs) }
+                                            direction("down", supported: dirs)
+                                        }.frame(maxWidth: .infinity)
+                                        Text("Short movement pulses. Cloud acknowledgement does not confirm physical movement.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if let modes = telemetry.nightVision, !modes.isEmpty {
+                                        Menu("Night vision") {
+                                            ForEach(modes, id: \.self) { mode in
+                                                Button(mode.capitalized) { control("night_vision", mode) }
+                                            }
+                                        }.disabled(commandBusy)
+                                    }
+                                }
+                            }
+                            GroupBox("Camera route") {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Button("Test current route") { testRoute() }.buttonStyle(.bordered).disabled(commandBusy)
+                                    if let route {
+                                        Text("\(route.destination) via \(route.interface ?? "unknown")")
+                                        Text("TCP 6668: \(route.tcp6668 ? "reachable" : "unreachable") · UDP media not tested")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if model.connection?.isAdmin == true {
+                                        Picker("Preferred network", selection: $routeMode) {
+                                            Text("Automatic").tag("auto")
+                                            Text("Direct LAN").tag("lan")
+                                            Text("Tailscale").tag("tailscale")
+                                            Text("ZeroTier").tag("zerotier")
+                                        }.pickerStyle(.menu)
+                                        Button("Apply camera route") { confirmRoute = true }
+                                            .buttonStyle(.bordered).disabled(commandBusy)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    GroupBox("Camera route") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Button("Test current route") { testRoute() }.buttonStyle(.bordered).disabled(commandBusy)
-                            if let route {
-                                Text("\(route.destination) via \(route.interface ?? "unknown")")
-                                Text("TCP 6668: \(route.tcp6668 ? "reachable" : "unreachable") · UDP media not tested")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            if model.connection?.isAdmin == true {
-                                Picker("Preferred network", selection: $routeMode) {
-                                    Text("Automatic").tag("auto")
-                                    Text("Direct LAN").tag("lan")
-                                    Text("Tailscale").tag("tailscale")
-                                    Text("ZeroTier").tag("zerotier")
-                                }.pickerStyle(.menu)
-                                Button("Apply camera route") { confirmRoute = true }
-                                    .buttonStyle(.bordered).disabled(commandBusy)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
-                } else { ContentUnavailableView("Camera unavailable", systemImage: "video.slash") }
-            }.padding()
+                    .padding()
+                } else {
+                    ContentUnavailableView("Camera unavailable", systemImage: "video.slash")
+                        .padding()
+                }
+            }
         }
         .navigationTitle(camera?.name ?? "Camera")
         .navigationBarTitleDisplayMode(.inline)

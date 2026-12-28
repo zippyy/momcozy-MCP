@@ -68,15 +68,20 @@ struct RootView: View {
                 NavigationStack { ConnectionView() }
             } else {
                 TabView {
-                    NavigationStack { CamerasView() }
-                        .tabItem { Label("Cameras", systemImage: "video.fill") }
-                    NavigationStack { ActivityView() }
-                        .tabItem { Label("Activity", systemImage: "waveform.path") }
-                    NavigationStack { LibraryView() }
-                        .tabItem { Label("Recordings", systemImage: "film.stack") }
-                    NavigationStack { ConnectionView() }
-                        .tabItem { Label("Settings", systemImage: "gearshape") }
+                    Tab("Cameras", systemImage: "video.fill") {
+                        NavigationStack { CamerasView() }
+                    }
+                    Tab("Activity", systemImage: "waveform.path") {
+                        NavigationStack { ActivityView() }
+                    }
+                    Tab("Recordings", systemImage: "film.stack") {
+                        NavigationStack { LibraryView() }
+                    }
+                    Tab("Settings", systemImage: "gearshape") {
+                        NavigationStack { ConnectionView() }
+                    }
                 }
+                .tabViewStyle(.sidebarAdaptable)
             }
         }
         .task(id: "\(model.connection?.address ?? "")-\(scene)") {

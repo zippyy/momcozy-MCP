@@ -1,9 +1,13 @@
 # Nursery Monitor for iOS
 
-A native SwiftUI companion for the Momcozy MCP server. Requires iOS/iPadOS 17+.
-Adaptive layout supports portrait, landscape and wider iPhone/iPad layouts;
-no WebView or vendor app/emulator is needed for runtime. Actual foldable-device
-layout and playback require hardware testing.
+A native SwiftUI companion for the Momcozy MCP server. Requires iOS/iPadOS 26.0 or later, built with Xcode 26 or newer.
+The native SwiftUI tab bar uses the system appearance (including Liquid Glass),
+with adaptable sidebar navigation on iPad. Camera detail switches between a
+vertical layout and side-by-side video and telemetry/controls at 680 points of
+available width; larger accessibility text keeps the vertical layout. Resizing
+does not replace the live player view. No WebView or vendor app/emulator is
+needed at runtime. Actual Duo hardware behavior (including folding/unfolding)
+requires device testing; this does not claim a dedicated external-display API.
 
 ## Server update
 
@@ -35,7 +39,7 @@ from the artifact ZIP, sign it using your own authorized signing method, and
 install it. An unsigned IPA is not directly installable. No Apple signing
 certificate or provisioning profile is stored in the repo.
 
-On a Mac with Xcode:
+On a Mac with Xcode 26 or newer:
 ```sh
 brew install xcodegen
 cd ios
@@ -43,7 +47,7 @@ xcodegen generate
 open MomcozyMonitor.xcodeproj
 ```
 Select your own signing team and a unique bundle identifier if necessary.
-Build/run on your iPhone, or use the scheme's tests in a simulator.
+Build/run on your iPhone, or use the scheme's tests in an iOS 26+ simulator. CI checks both iPhone and iPad simulator targets and verifies the IPA minimum OS is 26.0.
 
 ## Features and boundaries
 

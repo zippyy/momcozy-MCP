@@ -16,32 +16,80 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: ios
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 26 or newer
+        shell: bash
+        run: |
+          XCODE=$(python3 - <<'PYTHON'
+          import pathlib, re
+          choices = []
+          for path in pathlib.Path("/Applications").glob("Xcode_*.app"):
+              match = re.fullmatch(r"Xcode_(\d+(?:\.\d+)*)\.app", path.name)
+              if match and not path.is_symlink():
+                  version = tuple(map(int, match.group(1).split(".")))
+                  if version[0] >= 26:
+                      choices.append((version, path))
+          if not choices:
+              raise SystemExit("Xcode 26 or newer is required")
+          print(max(choices)[1] / "Contents/Developer")
+          PYTHON
+          )
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          test "${SDK%%.*}" -ge 26
       - name: Generate Xcode project
         run: |
           brew install xcodegen
           xcodegen generate
           xcodebuild -version
-      - name: Run native tests on a simulator
+      - name: Run native tests on iOS 26+ iPhone and iPad simulators
         shell: bash
         run: |
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for runtime,devices in sorted(d.items(),reverse=True) if "iOS" in runtime for x in devices if x["name"].startswith("iPhone")))') 
-          xcodebuild -project MomcozyMonitor.xcodeproj -scheme MomcozyMonitor -destination "id=$DEVICE" -derivedDataPath SimulatorBuild CODE_SIGNING_ALLOWED=NO test
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/monitor-simulators.json"
+          for FAMILY in iPhone iPad; do
+            DEVICE=$(python3 - "$FAMILY" "$RUNNER_TEMP/monitor-simulators.json" <<'PYTHON'
+          import json, sys
+          family, path = sys.argv[1:]
+          with open(path) as f:
+              devices = json.load(f)["devices"]
+          candidates = []
+          for runtime, entries in devices.items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(map(int, runtime.split(".iOS-")[-1].split("-")))
+              if version[0] < 26:
+                  continue
+              for device in entries:
+                  if device["name"].startswith(family) and device.get("isAvailable", True):
+                      candidates.append((version, device["udid"]))
+          if not candidates:
+              raise SystemExit(f"No iOS 26+ {family} simulator is available")
+          print(max(candidates)[1])
+          PYTHON
+            )
+            xcodebuild -project MomcozyMonitor.xcodeproj -scheme MomcozyMonitor -destination "id=$DEVICE" -derivedDataPath SimulatorBuild CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO test
+          done
       - name: Build unsigned device app
         run: |
           xcodebuild -project MomcozyMonitor.xcodeproj -scheme MomcozyMonitor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath DeviceBuild CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           mkdir -p Payload
           cp -R DeviceBuild/Build/Products/Release-iphoneos/MomcozyMonitor.app Payload/
-          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' Payload/MomcozyMonitor.app/Info.plist
-          zip -qry NurseryMonitor-1.0.0-unsigned.ipa Payload
-          unzip -t NurseryMonitor-1.0.0-unsigned.ipa
+          PLIST=Payload/MomcozyMonitor.app/Info.plist
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$PLIST"
+          MINIMUM=$(/usr/libexec/PlistBuddy -c 'Print MinimumOSVersion' "$PLIST")
+          echo "Minimum iOS version: $MINIMUM"
+          test "$MINIMUM" = "26.0"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")
+          zip -qry "NurseryMonitor-$VERSION-unsigned.ipa" Payload
+          unzip -t "NurseryMonitor-$VERSION-unsigned.ipa"
       - uses: actions/upload-artifact@v4
         with:
           name: NurseryMonitor-unsigned-ipa
-          path: ios/NurseryMonitor-1.0.0-unsigned.ipa
+          path: ios/NurseryMonitor-*-unsigned.ipa
           if-no-files-found: error
