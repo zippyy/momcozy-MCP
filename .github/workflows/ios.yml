@@ -46,30 +46,49 @@ jobs:
       - name: Run native tests on iPhone, iPad and iPhone Duo simulators
         shell: bash
         run: |
-          xcrun simctl list devices available -j > "$RUNNER_TEMP/monitor-simulators.json"
+          xcrun simctl list -j > "$RUNNER_TEMP/monitor-simulators.json"
           SDK=$(xcrun --sdk iphonesimulator --show-sdk-version)
           for FAMILY in iPhone iPad "iPhone Duo"; do
             DEVICE=$(python3 - "$FAMILY" "$RUNNER_TEMP/monitor-simulators.json" "$SDK" <<'PYTHON'
-          import json, sys
+          import json, re, sys
           family, path, sdk = sys.argv[1:]
-          sdk_version = tuple(map(int, sdk.split(".")))
+          def parse_version(value):
+              parts = tuple(map(int, value.split(".")))
+              return (parts + (0, 0, 0))[:3]
+          sdk_version = parse_version(sdk)
           with open(path) as f:
-              devices = json.load(f)["devices"]
+              inventory = json.load(f)
+          # iOS 27.1+ can include model-specific runtime identifiers such as
+          # iOS-27-2-iPhone19-... . Read the runtime version metadata first,
+          # and only parse the leading numeric OS components as a fallback.
+          runtime_versions = {}
+          for runtime in inventory.get("runtimes", []):
+              ident = runtime.get("identifier", "")
+              version = runtime.get("version", "")
+              if ".iOS-" in ident and re.fullmatch(r"\d+(?:\.\d+){1,2}", version):
+                  runtime_versions[ident] = parse_version(version)
           candidates = []
-          for runtime, entries in devices.items():
-              if ".iOS-" not in runtime:
+          available = []
+          for runtime, entries in inventory["devices"].items():
+              match = re.search(r"\.iOS-(\d+)-(\d+)(?:-(\d+))?(?:-|$)", runtime)
+              if runtime not in runtime_versions and not match:
                   continue
-              version = tuple(map(int, runtime.split(".iOS-")[-1].split("-")))
-              if version < (27, 1) or version > sdk_version:
-                  continue
+              version = runtime_versions.get(runtime)
+              if version is None:
+                  version = tuple(int(part or 0) for part in match.groups())
               for device in entries:
+                  if not device.get("isAvailable", False):
+                      continue
                   name = device["name"]
-                  matches = name == family if family == "iPhone Duo" else name.startswith(family) and name != "iPhone Duo"
-                  if matches and device.get("isAvailable", True):
-                      candidates.append((version, device["udid"]))
+                  is_duo = name.startswith("iPhone Duo")
+                  available.append((name, ".".join(map(str, version)), runtime))
+                  matches = is_duo if family == "iPhone Duo" else name.startswith(family) and not is_duo
+                  if matches and (27, 1, 0) <= version <= sdk_version:
+                      candidates.append((version, name, device["udid"]))
           if not candidates:
+              print("Available simulator names/runtimes:", available, file=sys.stderr)
               raise SystemExit(f"No compatible iOS 27.1+ {family} simulator is available")
-          print(max(candidates)[1])
+          print(max(candidates)[2])
           PYTHON
             )
             echo "Testing $FAMILY ($DEVICE)"
